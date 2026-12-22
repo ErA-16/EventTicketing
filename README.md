@@ -50,7 +50,7 @@ Remaining stock is calculated, not stored as a counter I'd have to trust:
 
 `remaining = quantity − paid − unexpired holds`
 
-Reserving locks the ticket type's row, counts, and inserts, all in one transaction. In a load test, 20 people going for one ticket produced exactly 1 success and 19 conflicts.
+Reserving locks the ticket type's row, counts, and inserts, all in one transaction. In a k6 load test, 200 people going for one ticket produced exactly 1 success and 199 conflicts.
 
 ### 💸 Paying twice charges once
 Payment requires an `Idempotency-Key`. Retry with the same key and you get the same ticket back. A failed payment doesn't burn the key, so a user can top up and try again.
@@ -83,6 +83,16 @@ Suspending an organiser sets one flag. Public queries hide their events. Nothing
 ---
 
 ## Architecture
+
+```mermaid
+flowchart LR
+    Web["React 19 frontend"] -->|"REST /api/v1"| API["ASP.NET Core API"]
+    API --> DB[("PostgreSQL<br/>events, ticket types, holds, orders, wallets")]
+    API -. optional cache .-> Redis[("Redis")]
+    API --> R2["Cloudflare R2<br/>event images"]
+    API --> Job["Background job<br/>expires holds every minute"]
+    Job --> DB
+```
 
 ```text
 EventTicketing.Domain          entities, enums, rules (depends on nothing)
@@ -147,11 +157,19 @@ Want sample events? Set `Seed:DemoOrganizerEmail` and `Seed:DemoOrganizerPasswor
 
 ---
 
-## Testing
+## Verification
 
-- **Backend:** 60+ integration tests against a real PostgreSQL, covering auth, workflows, stock races, wallet races and concurrent scans.
-- **Frontend:** 38 Vitest tests, plus Playwright flows for public and authenticated journeys.
-- **Load (k6):** one ticket and 20 buyers means no oversell. Five requests with one idempotency key means one ticket. Two purchases against a wallet that can afford one means no negative balance.
+| Check | How to run | What it covers |
+| --- | --- | --- |
+| Backend | `dotnet test EventTicketing.Tests/EventTicketing.Tests.csproj` | 60+ xUnit integration tests against a real PostgreSQL database: auth, workflows, stock races, wallet races and concurrent scans |
+| Frontend | `npm test`, `npm run test:e2e` (in `frontend/`) | 38 Vitest tests, plus Playwright flows for public and authenticated journeys |
+| Concurrency tests | [`ConcurrencyIntegrationTests.cs`](EventTicketing.Tests/Concurrency/ConcurrencyIntegrationTests.cs) | The last ticket under concurrent buyers is sold exactly once; the same idempotency key under concurrent buyers replays one ticket; two events on one wallet charge at most once |
+
+**Load (k6) results:**
+
+- 1 ticket, 200 concurrent buyers: **1 success, 199 conflicts, 0 oversold.**
+- 5 requests with the same idempotency key: **1 ticket.**
+- 2 purchases against a wallet that can afford 1: **no negative balance.**
 
 ---
 
