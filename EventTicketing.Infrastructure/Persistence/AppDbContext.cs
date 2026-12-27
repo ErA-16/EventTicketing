@@ -18,6 +18,7 @@ namespace EventTicketing.Infrastructure.Persistence
         public DbSet<Ticket> Tickets { get; set; }
         public DbSet<RefreshToken> RefreshTokens { get; set; }
         public DbSet<WalletTransaction> WalletTransactions { get; set; }
+        public DbSet<AdminAuditLog> AdminAuditLogs { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
@@ -79,6 +80,8 @@ namespace EventTicketing.Infrastructure.Persistence
                 // Stored as a string so the value is readable when you inspect the table in Neon.
                 entity.Property(e => e.Status).HasConversion<string>().HasMaxLength(20);
                 entity.Property(e => e.RejectionReason).HasMaxLength(1000);
+                entity.Property(e => e.IsDemo).HasDefaultValue(false);
+                entity.Property(e => e.DemoKey).HasMaxLength(120);
 
                 entity.HasOne<EventTicketingUser>()
                       .WithMany()
@@ -88,6 +91,9 @@ namespace EventTicketing.Infrastructure.Persistence
                 entity.HasIndex(e => e.OrganizerId);
                 entity.HasIndex(e => new { e.Status, e.CreatedAt });
                 entity.HasIndex(e => e.StartsAt);
+                entity.HasIndex(e => e.DemoKey)
+                      .IsUnique()
+                      .HasFilter("\"DemoKey\" IS NOT NULL");
             });
 
             builder.Entity<TicketType>(entity =>
@@ -230,6 +236,17 @@ namespace EventTicketing.Infrastructure.Persistence
                 entity.HasIndex(t => t.ExpiresAt);
                 entity.HasIndex(t => t.AbsoluteExpiresAt);
                 entity.HasIndex(t => t.RevokedAt);
+            });
+
+            builder.Entity<AdminAuditLog>(entity =>
+            {
+                entity.ToTable("AdminAuditLogs");
+                entity.HasKey(a => a.Id);
+                entity.Property(a => a.Action).HasMaxLength(100).IsRequired();
+                entity.Property(a => a.Details).HasMaxLength(2000);
+                entity.Property(a => a.CreatedAt).HasColumnType("timestamp with time zone");
+                entity.HasIndex(a => a.CreatedAt);
+                entity.HasIndex(a => new { a.TargetUserId, a.CreatedAt });
             });
         }
     }

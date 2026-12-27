@@ -40,6 +40,9 @@ namespace EventTicketing.Infrastructure.Seed
             int CreatedOrder,
             TicketTierSeed[] TicketTypes);
 
+        internal static IReadOnlyList<Guid> LegacyDemoEventIds =>
+            BuildEventSeeds().Select(seed => seed.Id).ToArray();
+
         private static DateTime BuildStartsAt(DateTime now, int days, int hourUtc)
         {
             return DateTime.SpecifyKind(
@@ -124,20 +127,29 @@ namespace EventTicketing.Infrastructure.Seed
             };
         }
 
-        private static async Task<EventTicketingUser?> EnsureOrganizerAsync(
+        private static async Task<(EventTicketingUser? User, bool Changed)> EnsureOrganizerAsync(
             IServiceProvider serviceProvider,
+            AppDbContext db,
             string email,
-            string password)
+            string? password,
+            Guid organizerId)
         {
             var userManager = serviceProvider.GetRequiredService<UserManager<EventTicketingUser>>();
             var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DemoDataSeeder");
             var user = await userManager.FindByEmailAsync(email);
+            var changed = false;
 
             if (user is null)
             {
+                if (string.IsNullOrWhiteSpace(password))
+                {
+                    logger.LogWarning("Demo data seeding skipped: Seed:DemoOrganizerPassword is required to create the demo organizer.");
+                    return (null, false);
+                }
+
                 user = new EventTicketingUser
                 {
-                    Id = DemoOrganizerId,
+                    Id = organizerId,
                     FirstName = string.Empty,
                     LastName = string.Empty,
                     OrganizationName = DemoOrganizerName,
@@ -153,12 +165,29 @@ namespace EventTicketing.Infrastructure.Seed
                     throw new InvalidOperationException($"Demo organizer seeding failed: {errors}");
                 }
 
-                logger.LogInformation("Seeded demo organizer {Email}.", email);
+                changed = true;
+                logger.LogInformation("Seeded demo organizer account.");
             }
-            else if (string.IsNullOrWhiteSpace(user.OrganizationName))
+            else
             {
-                user.OrganizationName = DemoOrganizerName;
-                await userManager.UpdateAsync(user);
+                if (user.Id != organizerId)
+                {
+                    logger.LogWarning("Demo organizer seeding refused: configured email belongs to an existing non-demo account.");
+                    return (null, false);
+                }
+
+                if (string.IsNullOrWhiteSpace(user.OrganizationName))
+                {
+                    user.OrganizationName = DemoOrganizerName;
+                    var updateResult = await userManager.UpdateAsync(user);
+                    if (!updateResult.Succeeded)
+                    {
+                        var errors = string.Join("; ", updateResult.Errors.Select(error => error.Description));
+                        throw new InvalidOperationException($"Demo organizer update failed: {errors}");
+                    }
+
+                    changed = true;
+                }
             }
 
             var organizerRole = Role.Organizer.ToString();
@@ -170,9 +199,24 @@ namespace EventTicketing.Infrastructure.Seed
                     var errors = string.Join("; ", roleResult.Errors.Select(error => error.Description));
                     throw new InvalidOperationException($"Demo organizer role seeding failed: {errors}");
                 }
+
+                changed = true;
             }
 
-            return user;
+            var hasWallet = await db.Wallets.AnyAsync(w => w.UserId == user.Id);
+            if (!hasWallet)
+            {
+                db.Wallets.Add(new Wallet
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = user.Id,
+                    Balance = 0m
+                });
+                await db.SaveChangesAsync();
+                changed = true;
+            }
+
+            return (user, changed);
         }
 
         private static string GetCoverKey(Guid eventId)
@@ -180,48 +224,127 @@ namespace EventTicketing.Infrastructure.Seed
             return $"events/{eventId}/cover.jpg";
         }
 
-        private static async Task<bool> SeedEventAsync(
-            IServiceProvider serviceProvider,
-            EventTicketingUser organizer,
-            EventSeed seed,
-            DateTime seededAt)
-        {
-            var db = serviceProvider.GetRequiredService<AppDbContext>();
-            var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DemoDataSeeder");
+        private static string BuildDemoKey(Guid eventId) => $"demo:legacy:{eventId:D}";
 
-            var eventEntity = await db.Events
-                .Include(existing => existing.TicketTypes)
-                .FirstOrDefaultAsync(existing => existing.Id == seed.Id);
+        private static Guid DeterministicGuid(string value)
+        {
+            var bytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value));
+            var guidBytes = new byte[16];
+            Array.Copy(bytes, guidBytes, 16);
+            return new Guid(guidBytes);
+        }
+
+        private static async Task<bool> MarkExistingDemoAsync(AppDbContext db, Guid eventId, string demoKey)
+        {
+            var eventEntity = await db.Events.FirstOrDefaultAsync(e => e.Id == eventId);
+            if (eventEntity is null) return false;
 
             var changed = false;
-            if (eventEntity is null)
+            if (!eventEntity.IsDemo)
             {
-                eventEntity = new Event
+                eventEntity.IsDemo = true;
+                changed = true;
+            }
+
+            if (string.IsNullOrWhiteSpace(eventEntity.DemoKey))
+            {
+                eventEntity.DemoKey = demoKey;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                await db.SaveChangesAsync();
+            }
+
+            return changed;
+        }
+
+        private static async Task<bool> EnsureMinimumFutureDemoEventsAsync(
+            IServiceProvider serviceProvider,
+            AppDbContext db,
+            EventTicketingUser organizer,
+            DateTime now,
+            int spacingMonths)
+        {
+            var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DemoDataSeeder");
+
+            var knownDemoIds = BuildEventSeeds().Select(s => s.Id).ToList();
+            var markedAny = false;
+            foreach (var id in knownDemoIds)
+            {
+                if (await MarkExistingDemoAsync(db, id, BuildDemoKey(id)))
                 {
-                    Id = seed.Id,
+                    markedAny = true;
+                }
+            }
+
+            var futureDemoCount = await db.Events.CountAsync(e =>
+                (e.IsDemo || knownDemoIds.Contains(e.Id))
+                && e.Status == EventStatus.Published
+                && e.StartsAt > now);
+
+            if (futureDemoCount >= 3)
+            {
+                return markedAny;
+            }
+
+            var latestDemoStart = await db.Events
+                .Where(e => e.IsDemo || knownDemoIds.Contains(e.Id))
+                .OrderByDescending(e => e.StartsAt)
+                .Select(e => (DateTime?)e.StartsAt)
+                .FirstOrDefaultAsync();
+
+            var nextStart = (latestDemoStart ?? now).Date.AddMonths(spacingMonths).AddHours(18);
+            if (nextStart <= now)
+            {
+                nextStart = now.Date.AddDays(14).AddHours(18);
+            }
+
+            var templates = BuildEventSeeds();
+            var created = 0;
+            var toCreate = 3 - futureDemoCount;
+            var index = 0;
+            while (created < toCreate && index < 50)
+            {
+                var slot = nextStart.AddMonths(spacingMonths * index);
+                var demoKey = $"demo:rolling:{slot:yyyy-MM}";
+                var exists = await db.Events.AnyAsync(e => e.DemoKey == demoKey);
+                if (exists)
+                {
+                    index++;
+                    continue;
+                }
+
+                var template = templates[index % templates.Length];
+                var eventId = DeterministicGuid(demoKey);
+                var eventEntity = new Event
+                {
+                    Id = eventId,
                     OrganizerId = organizer.Id,
-                    Title = seed.Title,
-                    Description = seed.Description,
-                    Venue = seed.Venue,
-                    StartsAt = BuildStartsAt(seededAt, seed.StartsInDays, seed.StartHourUtc),
-                    CreatedAt = seededAt.AddSeconds(-seed.CreatedOrder),
+                    Title = template.Title,
+                    Description = template.Description,
+                    Venue = template.Venue,
+                    StartsAt = DateTime.SpecifyKind(slot, DateTimeKind.Utc),
+                    CreatedAt = now.AddSeconds(-index - 1),
                     Status = EventStatus.Published,
-                    ImagePath = GetCoverKey(seed.Id)
+                    ImagePath = GetCoverKey(eventId),
+                    IsDemo = true,
+                    DemoKey = demoKey
                 };
 
-                var salesOpenAt = seededAt.AddDays(-1);
-                foreach (var tier in seed.TicketTypes)
+                var salesOpenAt = now.AddDays(-1);
+                for (var tierIndex = 0; tierIndex < template.TicketTypes.Length; tierIndex++)
                 {
+                    var tier = template.TicketTypes[tierIndex];
                     eventEntity.TicketTypes.Add(new TicketType
                     {
-                        Id = tier.Id,
-                        EventId = seed.Id,
+                        Id = DeterministicGuid($"{demoKey}:tier:{tierIndex}"),
+                        EventId = eventId,
                         Name = tier.Name,
                         Price = tier.Price,
                         EarlyBirdPrice = tier.EarlyBirdPrice < tier.Price ? tier.EarlyBirdPrice : null,
-                        EarlyBirdEndsAt = tier.EarlyBirdPrice < tier.Price
-                            ? seededAt.AddDays(tier.EarlyBirdEndsInDays)
-                            : null,
+                        EarlyBirdEndsAt = tier.EarlyBirdPrice < tier.Price ? now.AddDays(tier.EarlyBirdEndsInDays) : null,
                         Quantity = tier.Quantity,
                         SalesOpenAt = salesOpenAt
                     });
@@ -229,48 +352,78 @@ namespace EventTicketing.Infrastructure.Seed
 
                 db.Events.Add(eventEntity);
                 await db.SaveChangesAsync();
-                changed = true;
-                logger.LogInformation("Seeded demo event {Event}.", seed.Title);
+                logger.LogInformation("Seeded rolling demo event {DemoKey} at {StartsAt}.", demoKey, eventEntity.StartsAt);
+                created++;
+                index++;
             }
 
-            if (string.IsNullOrWhiteSpace(eventEntity.ImagePath))
-            {
-                eventEntity.ImagePath = GetCoverKey(eventEntity.Id);
-                await db.SaveChangesAsync();
-                changed = true;
-                logger.LogInformation("Linked demo cover for {Event}.", seed.Title);
-            }
-
-            return changed;
+            return created > 0 || markedAny;
         }
 
-        public static async Task SeedAsync(IServiceProvider serviceProvider)
+        public static Task SeedAsync(IServiceProvider serviceProvider)
+        {
+            return SeedAsync(serviceProvider, DateTime.UtcNow, DemoOrganizerId);
+        }
+
+        internal static async Task SeedAsync(
+            IServiceProvider serviceProvider,
+            DateTime now,
+            Guid organizerId)
         {
             var configuration = serviceProvider.GetRequiredService<IConfiguration>();
+            var db = serviceProvider.GetRequiredService<AppDbContext>();
             var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DemoDataSeeder");
 
-            var email = configuration["Seed:DemoOrganizerEmail"];
-            var password = configuration["Seed:DemoOrganizerPassword"];
-            if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(password))
+            var enabled = configuration.GetValue("Seed:DemoSeedEnabled", false);
+            if (!enabled)
             {
-                logger.LogWarning("Demo data seeding skipped: Seed:DemoOrganizerEmail / Seed:DemoOrganizerPassword are not configured.");
+                logger.LogInformation("Demo data seeding skipped: Seed:DemoSeedEnabled is disabled.");
                 return;
             }
 
-            var organizer = await EnsureOrganizerAsync(serviceProvider, email, password);
+            var spacingMonths = configuration.GetValue("Seed:DemoTopUpSpacingMonths", 4);
+            if (spacingMonths < 1)
+            {
+                throw new InvalidOperationException("Seed:DemoTopUpSpacingMonths must be at least 1.");
+            }
+
+            var email = configuration["Seed:DemoOrganizerEmail"]?.Trim();
+            if (string.IsNullOrWhiteSpace(email))
+            {
+                logger.LogWarning("Demo data seeding skipped: Seed:DemoOrganizerEmail is not configured.");
+                return;
+            }
+
+            var password = configuration["Seed:DemoOrganizerPassword"];
+
+            await using var transaction = await PostgresAdvisoryLocks
+                .BeginTransactionWithLockAsync(db, PostgresAdvisoryLocks.DemoCalendarKey)
+                .ConfigureAwait(false);
+
+            var (organizer, organizerChanged) = await EnsureOrganizerAsync(
+                serviceProvider,
+                db,
+                email,
+                password,
+                organizerId).ConfigureAwait(false);
             if (organizer is null)
             {
                 return;
             }
 
-            var changed = false;
-            var seededAt = DateTime.UtcNow;
-            foreach (var seed in BuildEventSeeds())
+            var calendarChanged = await EnsureMinimumFutureDemoEventsAsync(
+                serviceProvider,
+                db,
+                organizer,
+                now,
+                spacingMonths).ConfigureAwait(false);
+
+            if (transaction is not null)
             {
-                changed |= await SeedEventAsync(serviceProvider, organizer, seed, seededAt);
+                await transaction.CommitAsync().ConfigureAwait(false);
             }
 
-            if (!changed)
+            if (!organizerChanged && !calendarChanged)
             {
                 return;
             }

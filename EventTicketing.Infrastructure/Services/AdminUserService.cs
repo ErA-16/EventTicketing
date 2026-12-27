@@ -5,6 +5,7 @@ using EventTicketing.Application.Interfaces;
 using EventTicketing.Domain.Enums;
 using EventTicketing.Infrastructure.Identity;
 using EventTicketing.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
@@ -19,10 +20,12 @@ namespace EventTicketing.Infrastructure.Services
     public class AdminUserService : IAdminUserService
     {
         private readonly AppDbContext _db;
+        private readonly UserManager<EventTicketingUser> _userManager;
 
-        public AdminUserService(AppDbContext db)
+        public AdminUserService(AppDbContext db, UserManager<EventTicketingUser> userManager)
         {
             _db = db;
+            _userManager = userManager;
         }
 
         private static string GetDisplayName(EventTicketingUser user)
@@ -34,6 +37,30 @@ namespace EventTicketing.Infrastructure.Services
 
             var fullName = $"{user.FirstName} {user.LastName}".Trim();
             return string.IsNullOrWhiteSpace(fullName) ? (user.Email ?? string.Empty) : fullName;
+        }
+
+        private async Task<AdminUserResponse> MapUserAsync(EventTicketingUser user, CancellationToken cancellationToken)
+        {
+            var roles = await _userManager.GetRolesAsync(user);
+            return new AdminUserResponse
+            {
+                Id = user.Id,
+                FirstName = user.FirstName,
+                LastName = user.LastName,
+                OrganizationName = user.OrganizationName,
+                DisplayName = GetDisplayName(user),
+                Email = user.Email ?? string.Empty,
+                Roles = roles.OrderBy(r => r).ToList(),
+                IsSuspended = user.IsSuspended
+            };
+        }
+
+        private async Task RevokeUserRefreshTokensAsync(Guid userId, CancellationToken cancellationToken)
+        {
+            var now = DateTime.UtcNow;
+            await _db.RefreshTokens
+                .Where(t => t.UserId == userId && t.RevokedAt == null)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.RevokedAt, now), cancellationToken);
         }
 
         private class CursorData
@@ -149,6 +176,112 @@ namespace EventTicketing.Infrastructure.Services
                 NextCursor = nextCursor,
                 HasMore = hasMore
             };
+        }
+
+        public async Task<AdminUserResponse> PromoteToAdminAsync(Guid actorUserId, Guid targetUserId, CancellationToken cancellationToken = default)
+        {
+            await using var transaction = await PostgresAdvisoryLocks
+                .BeginTransactionWithLockAsync(_db, PostgresAdvisoryLocks.AdminRosterKey, cancellationToken)
+                .ConfigureAwait(false);
+
+            var target = await _userManager.Users.FirstOrDefaultAsync(u => u.Id == targetUserId, cancellationToken);
+            if (target is null)
+            {
+                throw new NotFoundException("User not found.");
+            }
+
+            if (await _userManager.IsInRoleAsync(target, Role.Admin.ToString()))
+            {
+                return await MapUserAsync(target, cancellationToken);
+            }
+
+            var addResult = await _userManager.AddToRoleAsync(target, Role.Admin.ToString());
+            if (!addResult.Succeeded)
+            {
+                var errors = string.Join("; ", addResult.Errors.Select(e => e.Description));
+                throw new ConflictException($"Could not promote user: {errors}");
+            }
+
+            await _userManager.UpdateSecurityStampAsync(target);
+            await RevokeUserRefreshTokensAsync(targetUserId, cancellationToken);
+            _db.AdminAuditLogs.Add(new EventTicketing.Domain.Entities.AdminAuditLog
+            {
+                ActorUserId = actorUserId,
+                TargetUserId = targetUserId,
+                Action = "PromoteAdmin",
+                Details = $"Promoted {target.Email}"
+            });
+            await _db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            return await MapUserAsync(target, cancellationToken);
+        }
+
+        public async Task<AdminUserResponse> DemoteAdminAsync(Guid actorUserId, Guid targetUserId, CancellationToken cancellationToken = default)
+        {
+            if (actorUserId == targetUserId)
+            {
+                throw new ConflictException("You cannot remove your own Admin role.");
+            }
+
+            await using var transaction = await PostgresAdvisoryLocks
+                .BeginTransactionWithLockAsync(_db, PostgresAdvisoryLocks.AdminRosterKey, cancellationToken)
+                .ConfigureAwait(false);
+
+            var target = await _userManager.Users.FirstOrDefaultAsync(u => u.Id == targetUserId, cancellationToken);
+            if (target is null)
+            {
+                throw new NotFoundException("User not found.");
+            }
+
+            if (!await _userManager.IsInRoleAsync(target, Role.Admin.ToString()))
+            {
+                return await MapUserAsync(target, cancellationToken);
+            }
+
+            var admins = await _userManager.GetUsersInRoleAsync(Role.Admin.ToString());
+            if (admins.Count <= 1)
+            {
+                throw new ConflictException("Cannot remove the last Admin account.");
+            }
+
+            var removeResult = await _userManager.RemoveFromRoleAsync(target, Role.Admin.ToString());
+            if (!removeResult.Succeeded)
+            {
+                var errors = string.Join("; ", removeResult.Errors.Select(e => e.Description));
+                throw new ConflictException($"Could not demote user: {errors}");
+            }
+
+            var remainingRoles = await _userManager.GetRolesAsync(target);
+            if (remainingRoles.Count == 0)
+            {
+                var addAttendee = await _userManager.AddToRoleAsync(target, Role.Attendee.ToString());
+                if (!addAttendee.Succeeded)
+                {
+                    var errors = string.Join("; ", addAttendee.Errors.Select(e => e.Description));
+                    throw new ConflictException($"Could not assign fallback role: {errors}");
+                }
+            }
+
+            await _userManager.UpdateSecurityStampAsync(target);
+            await RevokeUserRefreshTokensAsync(targetUserId, cancellationToken);
+            _db.AdminAuditLogs.Add(new EventTicketing.Domain.Entities.AdminAuditLog
+            {
+                ActorUserId = actorUserId,
+                TargetUserId = targetUserId,
+                Action = "DemoteAdmin",
+                Details = $"Demoted {target.Email}"
+            });
+            await _db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            return await MapUserAsync(target, cancellationToken);
         }
     }
 }
