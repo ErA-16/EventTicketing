@@ -25,7 +25,6 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
-using System.Collections.Concurrent;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -361,48 +360,6 @@ builder.Services.AddRateLimiter(options =>
 var app = builder.Build();
 
 // --- Pipeline ---
-
-if (forwardedSettings.DiagnosticLogPeer)
-{
-    var seenPeers = new ConcurrentDictionary<string, byte>();
-    var diagnosticLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("ForwardedHeadersDiagnostic");
-
-    app.Use(async (context, next) =>
-    {
-        var peer = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-        if (seenPeers.TryAdd(peer, 0))
-        {
-            diagnosticLogger.LogInformation("ForwardedHeaders diagnostic peer: {Peer}", peer);
-        }
-
-        var isCanary = context.Request.Headers.TryGetValue("X-Diagnostic-Canary", out var canary)
-            && !string.IsNullOrWhiteSpace(canary.ToString());
-
-        await next();
-
-        if (isCanary)
-        {
-            var rawXff = context.Request.Headers.TryGetValue("X-Forwarded-For", out var xff)
-                ? xff.ToString()
-                : string.Empty;
-            var xffEntries = string.IsNullOrWhiteSpace(rawXff)
-                ? 0
-                : rawXff.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Length;
-            var forwardedProto = context.Request.Headers.TryGetValue("X-Forwarded-Proto", out var proto)
-                ? proto.ToString()
-                : string.Empty;
-            var processedRemoteIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-
-            diagnosticLogger.LogInformation(
-                "ForwardedHeaders diagnostic canary: peer={Peer}; xffEntries={XffEntries}; rawXff={RawXff}; forwardedProto={ForwardedProto}; processedRemoteIp={ProcessedRemoteIp}",
-                peer,
-                xffEntries,
-                rawXff,
-                forwardedProto,
-                processedRemoteIp);
-        }
-    });
-}
 
 app.UseForwardedHeaders(forwardedOptions);
 

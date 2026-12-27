@@ -4,7 +4,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Logging;
 using System;
-using System.Collections.Generic;
 using System.Net;
 using System.Threading.Tasks;
 
@@ -34,14 +33,25 @@ namespace EventTicketing.Tests.Startup
         }
 
         [Fact]
-        public void Build_ProductionWithTrustAll_AllowsTemporaryDiagnosis()
+        public void Build_ProductionWithTrustAll_Throws()
         {
-            var options = ForwardedHeaderPolicy.Build(
-                new ForwardedHeadersSettings { TrustAll = true },
-                isDevelopment: false);
+            Assert.Throws<InvalidOperationException>(
+                () => ForwardedHeaderPolicy.Build(
+                    new ForwardedHeadersSettings { TrustAll = true },
+                    isDevelopment: false));
+        }
 
-            Assert.Empty(options.KnownProxies);
-            Assert.Empty(options.KnownIPNetworks);
+        [Fact]
+        public void Build_ProductionWithTrustAllAndAllowlist_Throws()
+        {
+            Assert.Throws<InvalidOperationException>(
+                () => ForwardedHeaderPolicy.Build(
+                    new ForwardedHeadersSettings
+                    {
+                        TrustAll = true,
+                        KnownProxies = "127.0.0.1"
+                    },
+                    isDevelopment: false));
         }
 
         [Fact]
@@ -52,13 +62,13 @@ namespace EventTicketing.Tests.Startup
                 {
                     KnownProxies = "10.0.0.5, 10.0.0.6",
                     KnownIPNetworks = "10.207.0.0/16",
-                    ForwardLimit = 2
+                    ForwardLimit = 3
                 },
                 isDevelopment: false);
 
             Assert.Equal(2, options.KnownProxies.Count);
             Assert.Single(options.KnownIPNetworks);
-            Assert.Equal(2, options.ForwardLimit);
+            Assert.Equal(3, options.ForwardLimit);
         }
 
         [Fact]
@@ -75,10 +85,50 @@ namespace EventTicketing.Tests.Startup
             Assert.Equal("192.0.2.5", untrustedIp);
         }
 
+        [Fact]
+        public async Task MultiHop_TrustedChain_ReachesRealClientAndIgnoresSpoofedLeftmost()
+        {
+            var options = ForwardedHeaderPolicy.Build(
+                new ForwardedHeadersSettings
+                {
+                    KnownProxies = "127.0.0.1,::1",
+                    KnownIPNetworks = "10.0.0.0/8,162.158.0.0/15,104.16.0.0/13",
+                    ForwardLimit = 3
+                },
+                isDevelopment: false);
+
+            var effectiveIp = await SendAsync(
+                options,
+                "127.0.0.1",
+                "203.0.113.9,102.88.109.100,162.159.114.86,10.28.136.233");
+
+            Assert.Equal("102.88.109.100", effectiveIp);
+        }
+
+        [Fact]
+        public async Task MultiHop_UntrustedIntermediate_StopsAtUntrustedHop()
+        {
+            var options = ForwardedHeaderPolicy.Build(
+                new ForwardedHeadersSettings
+                {
+                    KnownProxies = "127.0.0.1",
+                    KnownIPNetworks = "10.0.0.0/8",
+                    ForwardLimit = 3
+                },
+                isDevelopment: false);
+
+            var effectiveIp = await SendAsync(
+                options,
+                "127.0.0.1",
+                "203.0.113.9,102.88.109.100,162.159.114.86,10.28.136.233");
+
+            Assert.Equal("162.159.114.86", effectiveIp);
+        }
+
         private static async Task<string> SendAsync(
             Microsoft.AspNetCore.Builder.ForwardedHeadersOptions options,
             string peerIp,
-            string spoofedForwardedFor)
+            string forwardedFor)
         {
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseTestServer();
@@ -96,7 +146,7 @@ namespace EventTicketing.Tests.Startup
             await app.StartAsync();
 
             using var client = app.GetTestClient();
-            client.DefaultRequestHeaders.Add("X-Forwarded-For", spoofedForwardedFor);
+            client.DefaultRequestHeaders.Add("X-Forwarded-For", forwardedFor);
             return await client.GetStringAsync("/");
         }
     }

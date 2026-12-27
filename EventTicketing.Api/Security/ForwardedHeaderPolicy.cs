@@ -8,7 +8,6 @@ namespace EventTicketing.Api.Security
         public const string SectionName = "ForwardedHeaders";
 
         public bool TrustAll { get; set; }
-        public bool DiagnosticLogPeer { get; set; }
         public int ForwardLimit { get; set; } = 1;
         public string? KnownProxies { get; set; }
         public string? KnownIPNetworks { get; set; }
@@ -21,6 +20,12 @@ namespace EventTicketing.Api.Security
             if (settings.ForwardLimit < 1 || settings.ForwardLimit > 10)
             {
                 throw new InvalidOperationException("ForwardedHeaders:ForwardLimit must be between 1 and 10.");
+            }
+
+            if (!isDevelopment && settings.TrustAll)
+            {
+                throw new InvalidOperationException(
+                    "ForwardedHeaders:TrustAll is not allowed in Production; configure ForwardedHeaders:KnownProxies or ForwardedHeaders:KnownIPNetworks.");
             }
 
             var options = new ForwardedHeadersOptions
@@ -60,7 +65,7 @@ namespace EventTicketing.Api.Security
                 return options;
             }
 
-            if (isDevelopment || settings.TrustAll)
+            if (isDevelopment)
             {
                 return options;
             }

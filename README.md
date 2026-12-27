@@ -159,13 +159,13 @@ Seeding is opt-in and guarded:
 |---|---|---|
 | `Seed:AdminSeedEnabled` | `false` | One-time admin bootstrap; consumes an `AdminBootstrap` audit marker when no admin exists. |
 | `Seed:AdminBootstrapOnlyWhenNoAdmin` | `true` | Blocks bootstrap once the marker exists. Never set to `false` in production. |
-| `Seed:AdminEmail` / `Seed:AdminPassword` | — | Only needed to create the initial admin account. Remove the password after login is verified. |
+| `Seed:AdminEmail` / `Seed:AdminPassword` | — | Only needed to create the initial admin account. The password may remain if `Seed:AdminSeedEnabled=false`; deleting it is optional hygiene. |
 | `Seed:DemoSeedEnabled` | `false` | Enables demo seeding at startup + hourly top-up. |
 | `Seed:DemoOrganizerEmail` | — | Fixed demo organizer email. |
 | `Seed:DemoOrganizerPassword` | — | Only needed to create a missing demo organizer. Remove after the organizer exists. |
 | `Seed:DemoTopUpSpacingMonths` | `4` | Months between rolling demo events (`>= 1`); keeps at least 3 future published demo events. |
 
-`ForwardedHeaders:KnownProxies` / `ForwardedHeaders:KnownIPNetworks` must be configured in Production; temporary `ForwardedHeaders:TrustAll=true` is for diagnosis only.
+In Production, `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownIPNetworks` must be configured and `ForwardedHeaders:TrustAll=true` is rejected. Behind Render + Cloudflare, trust loopback, Render's internal `10.0.0.0/8` network, and Cloudflare's published IP ranges, with `ForwardedHeaders:ForwardLimit=3`, so forged `X-Forwarded-For` values are ignored.
 
 ---
 
