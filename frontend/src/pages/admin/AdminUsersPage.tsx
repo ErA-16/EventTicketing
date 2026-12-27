@@ -17,6 +17,7 @@ export function AdminUsersPage() {
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [busyUserId, setBusyUserId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -79,6 +80,26 @@ export function AdminUsersPage() {
   const submitSearch = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setAppliedQuery(query);
+  };
+
+  const toggleAdmin = async (user: AdminUser) => {
+    const isAdmin = user.roles.includes('Admin');
+    const action = isAdmin ? 'demote-admin' : 'promote-admin';
+    const confirmMessage = isAdmin
+      ? `Remove Admin access from ${user.displayName || user.email}?`
+      : `Make ${user.displayName || user.email} an Admin?`;
+    if (!window.confirm(confirmMessage)) return;
+
+    setBusyUserId(user.id);
+    try {
+      const updated = await apiRequest<AdminUser>(`/admin/users/${user.id}/${action}`, { method: 'POST' });
+      setUsers((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      toast.success(isAdmin ? 'Admin access removed.' : 'Admin access granted.');
+    } catch (caught) {
+      toast.error(errorMessage(caught, 'Could not update user role.'));
+    } finally {
+      setBusyUserId(null);
+    }
   };
 
   return (
@@ -149,6 +170,7 @@ export function AdminUsersPage() {
                     <th>Email</th>
                     <th>Roles</th>
                     <th>Status</th>
+                    <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -188,6 +210,20 @@ export function AdminUsersPage() {
                           >
                             {user.isSuspended ? 'Suspended' : 'Active'}
                           </span>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            disabled={busyUserId === user.id}
+                            onClick={() => void toggleAdmin(user)}
+                          >
+                            {busyUserId === user.id
+                              ? 'Saving...'
+                              : user.roles.includes('Admin')
+                                ? 'Remove admin'
+                                : 'Make admin'}
+                          </button>
                         </td>
                       </tr>
                     );

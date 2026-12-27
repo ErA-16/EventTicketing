@@ -19,6 +19,8 @@ namespace EventTicketing.Domain.Entities
         public List<TicketType> TicketTypes { get; set; } = new();
 
         public string? RejectionReason { get; set; }
+        public bool IsDemo { get; set; }
+        public string? DemoKey { get; set; }
 
         public bool IsEditable => Status == EventStatus.Draft;
     }

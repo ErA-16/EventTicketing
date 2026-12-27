@@ -31,8 +31,11 @@ namespace EventTicketing.Tests.Infrastructure
             SetEnvironment("Jwt__Audience", "EventTicketing.Tests");
             SetEnvironment("Jwt__ExpiryMinutes", "5");
             SetEnvironment("RefreshToken__IdleMinutes", "30");
+            SetEnvironment("Seed__AdminSeedEnabled", "true");
+            SetEnvironment("Seed__AdminBootstrapOnlyWhenNoAdmin", "false");
             SetEnvironment("Seed__AdminEmail", TestRun.AdminEmail);
             SetEnvironment("Seed__AdminPassword", AdminPassword);
+            SetEnvironment("Seed__DemoSeedEnabled", "false");
             SetEnvironment("Seed__DemoOrganizerEmail", " ");
             SetEnvironment("Seed__DemoOrganizerPassword", " ");
             SetEnvironment("Redis__Configuration", "127.0.0.1:6379,abortConnect=false");

@@ -29,6 +29,8 @@ secrets.json
 
 # Local reference material
 /docs/
+/EventTicketing-Master-Plan*.pdf
+/EventTicketing-Master-Plan*.md
 
 # Logs and OS files
 *.log

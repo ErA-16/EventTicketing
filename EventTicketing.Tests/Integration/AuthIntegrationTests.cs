@@ -256,7 +256,7 @@ namespace EventTicketing.Tests.Integration
         }
 
         [Fact]
-        public async Task Refresh_ValidToken_ExtendsSameStoredToken()
+        public async Task Refresh_ValidToken_RotatesRefreshToken()
         {
             var session = await AuthHelper.RegisterAttendeeAsync(_client, TestRun.NewEmail("auth-refresh"));
             var userId = Guid.Parse(session.UserId);
@@ -278,21 +278,22 @@ namespace EventTicketing.Tests.Integration
 
             var body = await ReadJsonAsync(response);
             var newToken = body.GetProperty("token").GetString();
+            var newRefreshToken = body.GetProperty("refreshToken").GetString();
             Assert.False(string.IsNullOrWhiteSpace(newToken));
+            Assert.False(string.IsNullOrWhiteSpace(newRefreshToken));
+            Assert.NotEqual(session.RefreshToken, newRefreshToken);
             Assert.Equal(300, body.GetProperty("expiresIn").GetInt32());
-            Assert.False(body.TryGetProperty("refreshToken", out _));
 
-            var refreshed = await db.RefreshTokens
+            var tokens = await db.RefreshTokens
                 .AsNoTracking()
-                .SingleAsync(token => token.UserId == userId, cancellationToken);
+                .Where(token => token.UserId == userId)
+                .OrderBy(token => token.CreatedAt)
+                .ToListAsync(cancellationToken);
 
-            Assert.Equal(stored.Id, refreshed.Id);
-            Assert.True(refreshed.ExpiresAt > stored.ExpiresAt);
-            Assert.Null(refreshed.RevokedAt);
-
-            var tokenCount = await db.RefreshTokens
-                .CountAsync(token => token.UserId == userId, cancellationToken);
-            Assert.Equal(1, tokenCount);
+            Assert.Equal(2, tokens.Count);
+            Assert.NotNull(tokens[0].RevokedAt);
+            Assert.False(string.IsNullOrWhiteSpace(tokens[0].ReplacedByTokenHash));
+            Assert.Null(tokens[1].RevokedAt);
         }
 
         [Fact]

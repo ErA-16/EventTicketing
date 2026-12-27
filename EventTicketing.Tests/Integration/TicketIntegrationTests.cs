@@ -7,6 +7,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 using EventTicketing.Application.Common.Pagination;
 using EventTicketing.Application.DTOs;
@@ -448,18 +449,23 @@ namespace EventTicketing.Tests.Integration
         {
             var organizer = await RegisterOrganizerAsync();
 
-            for (var attempt = 0; attempt < 60; attempt++)
+            using var semaphore = new SemaphoreSlim(8);
+            var tasks = Enumerable.Range(0, 61).Select(async _ =>
             {
-                var response = await CheckInAsync(
-                    "AAAAAAA2",
-                    organizer.AccessToken);
-                Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
-            }
+                await semaphore.WaitAsync();
+                try
+                {
+                    return await CheckInAsync("AAAAAAA2", organizer.AccessToken);
+                }
+                finally
+                {
+                    semaphore.Release();
+                }
+            });
 
-            var limitedResponse = await CheckInAsync(
-                "AAAAAAA2",
-                organizer.AccessToken);
-            Assert.Equal(HttpStatusCode.TooManyRequests, limitedResponse.StatusCode);
+            var responses = await Task.WhenAll(tasks);
+            Assert.Equal(60, responses.Count(response => response.StatusCode == HttpStatusCode.NotFound));
+            Assert.Single(responses, response => response.StatusCode == HttpStatusCode.TooManyRequests);
         }
     }
 }

@@ -24,11 +24,11 @@ Before I wrote any code I wrote a brief: who uses it, what each person can and c
 
 **🎫 Attendees** browse events (no account needed), see live remaining stock, hold a ticket for 10 minutes, pay from a wallet, and keep their ticket with a unique code.
 
-**🎪 Organisers** create events with ticket tiers and early-bird pricing, upload a cover image, submit for approval, publish, and check tickets in at the gate.
+**🎪 Organisers** create events with ticket tiers and early-bird pricing, upload a cover image, submit for approval, then publish when ready, and check tickets in at the gate.
 
 **🛡️ Admins** approve or reject events (with a reason), suspend events or organisers, and browse users.
 
-Only an admin approval makes an event public. Organisers cannot publish on their own.
+**Publish flow (Option B):** admin approval is required, but approval does not auto-publish. The organiser publishes when ready. If an event is suspended and later unsuspended, it returns to Approved and the organiser publishes again.
 
 ### The life of a ticket
 
@@ -153,7 +153,19 @@ Copy-Item .env.example .env   # points at http://127.0.0.1:5276/api/v1
 npm run dev
 ```
 
-Want sample events? Set `Seed:DemoOrganizerEmail` and `Seed:DemoOrganizerPassword` and the demo seeder adds five published events.
+Seeding is opt-in and guarded:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `Seed:AdminSeedEnabled` | `false` | One-time admin bootstrap; consumes an `AdminBootstrap` audit marker when no admin exists. |
+| `Seed:AdminBootstrapOnlyWhenNoAdmin` | `true` | Blocks bootstrap once the marker exists. Never set to `false` in production. |
+| `Seed:AdminEmail` / `Seed:AdminPassword` | — | Only needed to create the initial admin account. Remove the password after login is verified. |
+| `Seed:DemoSeedEnabled` | `false` | Enables demo seeding at startup + hourly top-up. |
+| `Seed:DemoOrganizerEmail` | — | Fixed demo organizer email. |
+| `Seed:DemoOrganizerPassword` | — | Only needed to create a missing demo organizer. Remove after the organizer exists. |
+| `Seed:DemoTopUpSpacingMonths` | `4` | Months between rolling demo events (`>= 1`); keeps at least 3 future published demo events. |
+
+`ForwardedHeaders:KnownProxies` / `ForwardedHeaders:KnownIPNetworks` must be configured in Production; temporary `ForwardedHeaders:TrustAll=true` is for diagnosis only.
 
 ---
 
@@ -175,15 +187,19 @@ Want sample events? Set `Seed:DemoOrganizerEmail` and `Seed:DemoOrganizerPasswor
 
 ## Honest limitations
 
-- Wallet funding is a **demo feature**. There is no real payment provider.
-- No password reset or email delivery yet.
+- Wallet funding is a **demo feature** (no real payment provider yet). Planned rule: only Attendees can fund/pay; Organizers receive ticket-sale credits; Admins have wallets but no funding.
+- No password reset or email delivery yet (Clerk planned later).
+- Demo/seed data is guarded by explicit env flags: one-time admin bootstrap (`AdminBootstrap` audit marker), no silent role promotion, and a rolling demo calendar that keeps at least 3 future published events without mutating existing ones.
 
 ---
 
 ## What's next
 
-- [ ] Real payment provider
-- [ ] Password reset and email
+- [x] Safe admin bootstrap + admin role management (no silent seeding)
+- [ ] Wallet rules hardening (attendee-only funding, organizer ticket-sale credits)
+- [ ] Refresh-token rotation contract fix (API + frontend)
+- [ ] Real payment provider (Dodo)
+- [ ] Password reset and email/auth (Clerk)
 - [ ] Refunds
 - [ ] QR codes for tickets
 - [ ] Separate gate-staff role

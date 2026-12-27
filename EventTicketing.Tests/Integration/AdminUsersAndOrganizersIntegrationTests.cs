@@ -372,6 +372,43 @@ namespace EventTicketing.Tests.Integration
         }
 
         [Fact]
+        public async Task PromoteAndDemoteAdmin_UpdatesRolesAndRevokesSessions()
+        {
+            var admin = await AuthHelper.CreateAdminAsync(_client);
+            var target = await AuthHelper.RegisterAttendeeAsync(_client, TestRun.NewEmail("promote-target"));
+
+            var promote = await AuthHelper.SendJsonAsync(_client, HttpMethod.Post, $"/api/v1/admin/users/{target.UserId}/promote-admin", token: admin.AccessToken);
+            Assert.Equal(HttpStatusCode.OK, promote.StatusCode);
+            var promoted = await promote.Content.ReadFromJsonAsync<AdminUserResponse>(TestContext.Current.CancellationToken);
+            Assert.Contains("Admin", promoted!.Roles);
+
+            var refreshAfterPromote = await AuthHelper.PostJsonAsync(_client, "/api/v1/auth/refresh", new { refreshToken = target.RefreshToken });
+            Assert.Equal(HttpStatusCode.Unauthorized, refreshAfterPromote.StatusCode);
+
+            var relogin = await AuthHelper.LoginAsync(_client, target.Email, target.Password);
+            var demote = await AuthHelper.SendJsonAsync(_client, HttpMethod.Post, $"/api/v1/admin/users/{target.UserId}/demote-admin", token: admin.AccessToken);
+            Assert.Equal(HttpStatusCode.OK, demote.StatusCode);
+            var demoted = await demote.Content.ReadFromJsonAsync<AdminUserResponse>(TestContext.Current.CancellationToken);
+            Assert.DoesNotContain("Admin", demoted!.Roles);
+            Assert.Contains("Attendee", demoted.Roles);
+
+            var refreshAfterDemote = await AuthHelper.PostJsonAsync(_client, "/api/v1/auth/refresh", new { refreshToken = relogin.RefreshToken });
+            Assert.Equal(HttpStatusCode.Unauthorized, refreshAfterDemote.StatusCode);
+
+            var selfDemote = await AuthHelper.SendJsonAsync(_client, HttpMethod.Post, $"/api/v1/admin/users/{admin.UserId}/demote-admin", token: admin.AccessToken);
+            Assert.Equal(HttpStatusCode.Conflict, selfDemote.StatusCode);
+
+            await using var db = TestDatabase.CreateDbContext();
+            var actorId = Guid.Parse(admin.UserId);
+            var targetId = Guid.Parse(target.UserId);
+            var logs = await db.AdminAuditLogs
+                .Where(log => log.ActorUserId == actorId && log.TargetUserId == targetId)
+                .ToListAsync(TestContext.Current.CancellationToken);
+            Assert.Contains(logs, log => log.Action == "PromoteAdmin");
+            Assert.Contains(logs, log => log.Action == "DemoteAdmin");
+        }
+
+        [Fact]
         public async Task AdminListsAndSuspension_RequireAdminRole()
         {
             var attendee = await AuthHelper.RegisterAttendeeAsync(_client);

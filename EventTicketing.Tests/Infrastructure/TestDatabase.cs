@@ -70,6 +70,11 @@ namespace EventTicketing.Tests.Infrastructure
                 return;
             }
 
+            await db.AdminAuditLogs
+                .Where(log => userIds.Contains(log.ActorUserId)
+                    || (log.TargetUserId != null && userIds.Contains(log.TargetUserId.Value)))
+                .ExecuteDeleteAsync();
+
             await db.Tickets
                 .Where(ticket => userIds.Contains(ticket.UserId) || eventIds.Contains(ticket.EventId))
                 .ExecuteDeleteAsync();
