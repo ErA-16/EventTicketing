@@ -19,6 +19,7 @@ export interface AuthResponse {
 
 export interface RefreshResponse {
   token: string;
+  refreshToken: string;
   expiresIn: number;
 }
 

@@ -214,6 +214,31 @@ export function isApiError(error: unknown): error is ApiError {
   return error instanceof ApiError;
 }
 
+function parseRefreshResponse(body: unknown): RefreshResponse | null {
+  if (!body || typeof body !== 'object') {
+    return null;
+  }
+
+  const data = body as Partial<RefreshResponse>;
+  if (
+    typeof data.token !== 'string' ||
+    data.token.length === 0 ||
+    typeof data.refreshToken !== 'string' ||
+    data.refreshToken.length === 0 ||
+    typeof data.expiresIn !== 'number' ||
+    !Number.isFinite(data.expiresIn) ||
+    data.expiresIn <= 0
+  ) {
+    return null;
+  }
+
+  return {
+    token: data.token,
+    refreshToken: data.refreshToken,
+    expiresIn: data.expiresIn,
+  };
+}
+
 async function refreshAccessToken(): Promise<string> {
   const current = session;
   if (!current?.refreshToken) {
@@ -245,10 +270,18 @@ async function refreshAccessToken(): Promise<string> {
       throw error;
     }
 
-    const data = body as RefreshResponse;
+    const data = parseRefreshResponse(body);
+    if (!data) {
+      const error = new ApiError(401, 'refresh_failed', 'Session expired. Please log in again.');
+      logForDevelopers(new Error('Invalid refresh response shape.'));
+      clearSession();
+      notifyAuthEvent({ type: 'expired', message: error.message });
+      throw error;
+    }
+
     session = {
       accessToken: data.token,
-      refreshToken: current.refreshToken,
+      refreshToken: data.refreshToken,
       expiresAt: Date.now() + data.expiresIn * 1000,
     };
     persistSession(session);

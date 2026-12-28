@@ -7,6 +7,7 @@ import {
   getSession,
   logoutRequest,
   setSessionFromAuth,
+  subscribeAuthEvents,
 } from './client';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -147,7 +148,13 @@ describe('apiRequest', () => {
 
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(jsonResponse({ token: 'new-access', expiresIn: 300 }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          token: 'new-access',
+          refreshToken: 'rotated-refresh-token',
+          expiresIn: 300,
+        }),
+      )
       .mockResolvedValueOnce(jsonResponse({ value: 1 }));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -163,8 +170,137 @@ describe('apiRequest', () => {
     expect(new Headers(privateInit.headers).get('Authorization')).toBe('Bearer new-access');
     expect(getSession()).toMatchObject({
       accessToken: 'new-access',
-      refreshToken: 'refresh-token',
+      refreshToken: 'rotated-refresh-token',
     });
+    const persisted = JSON.parse(
+      localStorage.getItem('eventticketing.session.v1') ?? '{}',
+    ) as Record<string, unknown>;
+    expect(persisted.refreshToken).toBe('rotated-refresh-token');
+  });
+
+  it('uses each rotated refresh token on the next refresh', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-27T00:00:00Z'));
+    setSessionFromAuth({
+      token: 'access-0',
+      refreshToken: 'refresh-0',
+      expiresIn: 10,
+    });
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({ token: 'access-1', refreshToken: 'refresh-1', expiresIn: 300 }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ step: 1 }))
+      .mockResolvedValueOnce(
+        jsonResponse({ token: 'access-2', refreshToken: 'refresh-2', expiresIn: 300 }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ step: 2 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(apiRequest('/private/1')).resolves.toEqual({ step: 1 });
+    vi.advanceTimersByTime(286_000);
+    await expect(apiRequest('/private/2')).resolves.toEqual({ step: 2 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    const [, firstRefreshInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const [, firstPrivateInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const [secondRefreshUrl, secondRefreshInit] = fetchMock.mock.calls[2] as [string, RequestInit];
+    const [secondPrivateUrl, secondPrivateInit] = fetchMock.mock.calls[3] as [string, RequestInit];
+
+    expect(firstRefreshInit.body).toBe(JSON.stringify({ refreshToken: 'refresh-0' }));
+    expect(new Headers(firstPrivateInit.headers).get('Authorization')).toBe('Bearer access-1');
+    expect(secondRefreshUrl).toBe('http://127.0.0.1:5276/api/v1/auth/refresh');
+    expect(secondRefreshInit.body).toBe(JSON.stringify({ refreshToken: 'refresh-1' }));
+    expect(secondPrivateUrl).toBe('http://127.0.0.1:5276/api/v1/private/2');
+    expect(new Headers(secondPrivateInit.headers).get('Authorization')).toBe('Bearer access-2');
+    expect(getSession()).toMatchObject({
+      accessToken: 'access-2',
+      refreshToken: 'refresh-2',
+    });
+  });
+
+  it('shares one refresh request across concurrent requests', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-27T00:00:00Z'));
+    setSessionFromAuth({
+      token: 'old-access',
+      refreshToken: 'refresh-0',
+      expiresIn: 10,
+    });
+
+    let resolveRefresh!: (response: Response) => void;
+    const refreshResponse = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      void init;
+      if (url.endsWith('/auth/refresh')) {
+        return refreshResponse;
+      }
+      return Promise.resolve(jsonResponse({ ok: true }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = apiRequest('/private/1');
+    const second = apiRequest('/private/2');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    resolveRefresh(
+      jsonResponse({
+        token: 'shared-access',
+        refreshToken: 'shared-refresh',
+        expiresIn: 300,
+      }),
+    );
+
+    await expect(Promise.all([first, second])).resolves.toEqual([{ ok: true }, { ok: true }]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const resourceCalls = fetchMock.mock.calls.filter(([url]) => !url.endsWith('/auth/refresh'));
+    expect(resourceCalls).toHaveLength(2);
+    for (const [, init] of resourceCalls) {
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer shared-access');
+    }
+    expect(getSession()).toMatchObject({
+      accessToken: 'shared-access',
+      refreshToken: 'shared-refresh',
+    });
+  });
+
+  it.each([
+    { token: 'new-access', expiresIn: 300 },
+    { token: 'new-access', refreshToken: '', expiresIn: 300 },
+    { token: 'new-access', refreshToken: 'next-refresh', expiresIn: '300' },
+    { token: 'new-access', refreshToken: 'next-refresh', expiresIn: 0 },
+    null,
+  ])('clears session and notifies expiry for malformed refresh body %#', async (body) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-27T00:00:00Z'));
+    setSessionFromAuth({
+      token: 'old-access',
+      refreshToken: 'refresh-token',
+      expiresIn: 10,
+    });
+
+    const authEvents: string[] = [];
+    const unsubscribe = subscribeAuthEvents((event) => authEvents.push(event.type));
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(body));
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      await expect(apiRequest('/private', { auth: true })).rejects.toMatchObject({
+        status: 401,
+        code: 'refresh_failed',
+      });
+    } finally {
+      unsubscribe();
+    }
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(getSession()).toBeNull();
+    expect(localStorage.getItem('eventticketing.session.v1')).toBeNull();
+    expect(authEvents).toEqual(['expired']);
   });
 
   it('clears the session when refresh fails', async () => {

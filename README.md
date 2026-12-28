@@ -14,9 +14,9 @@ ASP.NET Core 10 · PostgreSQL · React 19 · Built for events in Lagos
 
 Anyone who has watched a popular Lagos event go on sale knows the scene: tickets drop at noon, the site crawls, people pay and get nothing, and the organiser spends the night sorting out refunds.
 
-I wanted to build the system that handles that moment properly. Not a CRUD app with a "tickets" table, but something where thousands of people can reach for the last few tickets at once and the nu[...]
+I wanted to build the system that handles that moment properly. Not a CRUD app with a "tickets" table, but something where thousands of people can reach for the last few tickets at once and nobody pays for a ticket that doesn't exist.
 
-Before I wrote any code I wrote a brief: who uses it, what each person can and cannot do, what the numbers look like at peak, and where it could break. The code followed the brief, not the other w[...]
+Before I wrote any code I wrote a brief: who uses it, what each person can and cannot do, what the numbers look like at peak, and where it could break. The code followed the brief, not the other way around.
 
 ---
 
@@ -56,13 +56,18 @@ Reserving locks the ticket type's row, counts, and inserts, all in one transacti
 Payment requires an `Idempotency-Key`. Retry with the same key and you get the same ticket back. A failed payment doesn't burn the key, so a user can top up and try again.
 
 ### ⏱️ Holds expire on their own
-A background job flips expired holds every minute. But stock maths ignores expired holds anyway, so correctness never depends on the job running. If the server sleeps for an hour, nobody sees wron[...]
+A background job flips expired holds every minute. But stock maths ignores expired holds anyway, so correctness never depends on the job running. If the server sleeps for an hour, nobody sees wrong stock or stuck holds when it wakes up.
 
 ### 🔁 One scan per ticket
 Check-in is a single conditional update (`WHERE CheckedInAt IS NULL`). Ten simultaneous scans of one code: one success.
 
 ### 🔑 Sessions that fail safely
-Short-lived access tokens (15 min) plus rotating refresh tokens with a 7-day absolute cap. Replaying an old refresh token revokes the whole session family. Suspending an organiser blocks their exi[...]
+Short-lived access tokens (15 min) plus rotating refresh tokens with an 8-hour idle limit and a 7-day absolute cap. Each refresh token works once: using it returns a new access token and a new refresh token and immediately revokes the old one (no grace window). Replaying a revoked refresh token revokes the whole session family. Suspending an organiser blocks their existing access tokens and refuses token refresh.
+
+- **Two copies of the refresh token, two jobs:** the browser keeps the raw token in `localStorage` (`eventticketing.session.v1`) so it can present it again. Postgres stores only its SHA-256 hash in `RefreshTokens`, so a database leak does not hand out usable tokens.
+- **How tokens are sent:** access tokens go in the `Authorization: Bearer <token>` header. Refresh and logout send the refresh token in the JSON body of `POST /api/v1/auth/refresh` and `POST /api/v1/auth/logout`.
+- **Frontend contract:** refresh returns `{ token, refreshToken, expiresIn }`. The frontend stores the new `refreshToken` in `localStorage` and memory, shares one in-flight refresh across concurrent requests in the tab, and clears the session (treating it as expired) if refresh fails or returns a malformed body.
+- **Known trade-offs:** `localStorage` is readable by JavaScript, so XSS could steal tokens. Two tabs refreshing at the exact same moment are not coordinated, so the second tab counts as token reuse and signs the family out. Moving the refresh token to an `HttpOnly` cookie and adding active-session/device metadata are separate future hardening steps.
 
 ### 🚫 Suspension without rewriting data
 Suspending an organiser sets one flag. Public queries hide their events. Nothing is looped and rewritten, and unsuspending is instant.
@@ -188,6 +193,7 @@ In Production, `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownIPNetwo
 ## Honest limitations
 
 - Wallet funding is a **demo feature** (no real payment provider yet). Planned rule: only Attendees can fund/pay; Organizers receive ticket-sale credits; Admins have wallets but no funding.
+- Refresh tokens are stored in `localStorage`, and simultaneous refreshes in two different tabs are not coordinated (HttpOnly cookie storage is planned hardening).
 - No password reset or email delivery yet (Clerk planned later).
 - Demo/seed data is guarded by explicit env flags: one-time admin bootstrap (`AdminBootstrap` audit marker), no silent role promotion, and a rolling demo calendar that keeps at least 3 future published events without mutating existing ones.
 
@@ -197,7 +203,8 @@ In Production, `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownIPNetwo
 
 - [x] Safe admin bootstrap + admin role management (no silent seeding)
 - [ ] Wallet rules hardening (attendee-only funding, organizer ticket-sale credits)
-- [ ] Refresh-token rotation contract fix (API + frontend)
+- [x] Refresh-token rotation contract fix (API + frontend, strict one-time use)
+- [ ] HttpOnly cookie refresh-token storage and cross-tab refresh coordination
 - [ ] Real payment provider (Dodo)
 - [ ] Password reset and email/auth (Clerk)
 - [ ] Refunds

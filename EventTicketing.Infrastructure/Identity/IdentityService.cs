@@ -79,16 +79,6 @@ namespace EventTicketing.Infrastructure.Identity
             return absoluteMinutes;
         }
 
-        private int GetRotationGraceSeconds()
-        {
-            if (!int.TryParse(_configuration["RefreshToken:RotationGraceSeconds"], out var graceSeconds) || graceSeconds < 0)
-            {
-                graceSeconds = 10;
-            }
-
-            return graceSeconds;
-        }
-
         private static string GenerateRefreshToken()
         {
             return Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
@@ -302,16 +292,9 @@ namespace EventTicketing.Infrastructure.Identity
 
             if (stored.RevokedAt is not null)
             {
-                var grace = TimeSpan.FromSeconds(GetRotationGraceSeconds());
-                var withinGrace = stored.ReplacedByTokenHash is not null
-                    && stored.RevokedAt.Value > now.Subtract(grace);
-
-                if (!withinGrace)
-                {
-                    await RevokeFamilyAsync(stored.FamilyId, now);
-                    await transaction.CommitAsync();
-                    return AuthResponse.FailureWithCode("refresh_failed", "Session expired. Please log in again.");
-                }
+                await RevokeFamilyAsync(stored.FamilyId, now);
+                await transaction.CommitAsync();
+                return AuthResponse.FailureWithCode("refresh_failed", "Session expired. Please log in again.");
             }
 
             var user = await _userManager.FindByIdAsync(stored.UserId.ToString());
@@ -336,7 +319,7 @@ namespace EventTicketing.Infrastructure.Identity
                 GetRefreshTokenIdleMinutes(),
                 now);
 
-            stored.RevokedAt ??= now;
+            stored.RevokedAt = now;
             stored.ReplacedByTokenHash = refresh.Entity.TokenHash;
             _db.RefreshTokens.Add(refresh.Entity);
 
