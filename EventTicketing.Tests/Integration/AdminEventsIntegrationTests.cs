@@ -11,6 +11,7 @@ using EventTicketing.Application.DTOs;
 using EventTicketing.Domain.Entities;
 using EventTicketing.Domain.Enums;
 using EventTicketing.Tests.Infrastructure;
+using Microsoft.EntityFrameworkCore;
 
 namespace EventTicketing.Tests.Integration
 {
@@ -441,6 +442,45 @@ namespace EventTicketing.Tests.Integration
                 $"/api/v1/admin/events/{Guid.NewGuid()}/unsuspend",
                 token: admin.AccessToken);
             Assert.Equal(HttpStatusCode.NotFound, missingUnsuspendResponse.StatusCode);
+        }
+
+        [Fact]
+        public async Task SuspendUnsuspend_PastEventsAreRejected()
+        {
+            var admin = await AuthHelper.CreateAdminAsync(_client);
+            var organizer = await RegisterOrganizerAsync($"Admin Past Suspend {TestRun.Id}");
+            var pastPublished = await CreateEventAsync(
+                organizer,
+                TestRun.NewTitle("admin-suspend-past-published"),
+                EventStatus.Published,
+                DateTime.UtcNow.AddDays(-1));
+            var pastSuspended = await CreateEventAsync(
+                organizer,
+                TestRun.NewTitle("admin-suspend-past-suspended"),
+                EventStatus.Suspended,
+                DateTime.UtcNow.AddDays(-1));
+
+            var suspendResponse = await AuthHelper.SendJsonAsync(
+                _client,
+                HttpMethod.Post,
+                $"/api/v1/admin/events/{pastPublished.Id}/suspend",
+                token: admin.AccessToken);
+            Assert.Equal(HttpStatusCode.Conflict, suspendResponse.StatusCode);
+
+            var unsuspendResponse = await AuthHelper.SendJsonAsync(
+                _client,
+                HttpMethod.Post,
+                $"/api/v1/admin/events/{pastSuspended.Id}/unsuspend",
+                token: admin.AccessToken);
+            Assert.Equal(HttpStatusCode.Conflict, unsuspendResponse.StatusCode);
+
+            await using var db = TestDatabase.CreateDbContext();
+            var statuses = await db.Events
+                .Where(e => e.Id == pastPublished.Id || e.Id == pastSuspended.Id)
+                .Select(e => new { e.Id, e.Status })
+                .ToListAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(EventStatus.Published, statuses.Single(e => e.Id == pastPublished.Id).Status);
+            Assert.Equal(EventStatus.Suspended, statuses.Single(e => e.Id == pastSuspended.Id).Status);
         }
 
         [Fact]

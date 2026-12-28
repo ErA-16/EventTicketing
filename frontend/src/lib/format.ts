@@ -44,6 +44,7 @@ export function formatDateShort(iso: string): string {
     weekday: 'short',
     day: 'numeric',
     month: 'short',
+    year: 'numeric',
   }).format(new Date(iso));
 }
 

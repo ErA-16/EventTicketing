@@ -6,7 +6,7 @@ import { EmptyState, ErrorState, Loading } from '../../components/Feedback';
 import { ArrowIcon, CalendarIcon, PinIcon } from '../../components/Icons';
 import { StatusPill } from '../../components/StatusPill';
 import { useToast } from '../../context/ToastContext';
-import { formatDateTime, getDateParts } from '../../lib/format';
+import { formatDateTime, getDateParts, isPast } from '../../lib/format';
 
 const ACCENTS = ['#d8ff3c', '#ff2e93', '#ff5a1f', '#75c8ff', '#f0dc5a', '#1fb89a'];
 
@@ -123,6 +123,7 @@ export function OrganizerEventsPage() {
         <div className="rows">
           {filteredEvents.map((event, index) => {
             const date = getDateParts(event.startsAt);
+            const past = isPast(event.startsAt);
             const sold = event.ticketTypes.reduce((total, tier) => total + tier.sold, 0);
             const held = event.ticketTypes.reduce((total, tier) => total + tier.held, 0);
             const accent = ACCENTS[index % ACCENTS.length];
@@ -192,7 +193,7 @@ export function OrganizerEventsPage() {
                       Edit
                     </Link>
                   ) : null}
-                  {event.status === 'Approved' ? (
+                  {event.status === 'Approved' && !past ? (
                     <button
                       type="button"
                       className="btn btn-lime btn-sm"

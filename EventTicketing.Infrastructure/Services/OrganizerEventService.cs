@@ -492,6 +492,11 @@ namespace EventTicketing.Infrastructure.Services
                 throw new ConflictException("Only approved events can be published.");
             }
 
+            if (entity.StartsAt <= DateTime.UtcNow)
+            {
+                throw new ConflictException("Past events cannot be published.");
+            }
+
             entity.Status = EventStatus.Published;
 
             await _db.SaveChangesAsync(cancellationToken);

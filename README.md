@@ -28,7 +28,7 @@ Before I wrote any code I wrote a brief: who uses it, what each person can and c
 
 **🛡️ Admins** approve or reject events (with a reason), suspend events or organisers, and browse users.
 
-**Publish flow (Option B):** admin approval is required, but approval does not auto-publish. The organiser publishes when ready. If an event is suspended and later unsuspended, it returns to Approved and the organiser publishes again.
+**Publish flow (Option B):** admin approval is required, but approval does not auto-publish. The organiser publishes when ready. If an event is suspended and later unsuspended, it returns to Approved and the organiser publishes again. Once an event's start time has passed, it can no longer be suspended, unsuspended, or published.
 
 ### The life of a ticket
 

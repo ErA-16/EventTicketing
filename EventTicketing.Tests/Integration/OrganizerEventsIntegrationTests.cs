@@ -755,5 +755,38 @@ namespace EventTicketing.Tests.Integration
                 token: organizer.AccessToken);
             Assert.Equal(HttpStatusCode.Conflict, doublePublishResponse.StatusCode);
         }
+
+        [Fact]
+        public async Task Publish_PastEventReturnsConflict()
+        {
+            var organizer = await RegisterOrganizerAsync($"Publish Past {TestRun.Id}");
+            var created = await CreateEventAsync(organizer, TestRun.NewTitle("publish-past"));
+
+            await using (var db = TestDatabase.CreateDbContext())
+            {
+                var eventEntity = await db.Events.SingleAsync(
+                    entity => entity.Id == created.Id,
+                    TestContext.Current.CancellationToken);
+                eventEntity.StartsAt = DateTime.UtcNow.AddDays(-1);
+                eventEntity.Status = EventStatus.Approved;
+                await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+            }
+
+            var publishResponse = await AuthHelper.SendJsonAsync(
+                _client,
+                HttpMethod.Post,
+                $"/api/v1/organizer/events/{created.Id}/publish",
+                token: organizer.AccessToken);
+            Assert.Equal(HttpStatusCode.Conflict, publishResponse.StatusCode);
+
+            await using (var db = TestDatabase.CreateDbContext())
+            {
+                var status = await db.Events
+                    .Where(entity => entity.Id == created.Id)
+                    .Select(entity => entity.Status)
+                    .SingleAsync(TestContext.Current.CancellationToken);
+                Assert.Equal(EventStatus.Approved, status);
+            }
+        }
     }
 }

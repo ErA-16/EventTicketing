@@ -33,6 +33,7 @@ describe('EventCard', () => {
 
     expect(screen.getByText('Lagos Nights')).toBeInTheDocument();
     expect(screen.getByText('Eko Convention Centre')).toBeInTheDocument();
+    expect(screen.getByText('THU · 31 DEC 2026 · 9:00 pm WAT')).toBeInTheDocument();
     expect(screen.getByText('7 tickets left')).toBeInTheDocument();
     expect(screen.getByText(/From/)).toBeInTheDocument();
 

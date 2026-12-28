@@ -6,7 +6,7 @@ import { EmptyState, ErrorState, Loading } from '../../components/Feedback';
 import { CalendarIcon, PinIcon, SearchIcon } from '../../components/Icons';
 import { StatusPill } from '../../components/StatusPill';
 import { useToast } from '../../context/ToastContext';
-import { formatDateTime, getDateParts } from '../../lib/format';
+import { formatDateTime, getDateParts, isPast } from '../../lib/format';
 
 const ACCENTS = ['#ff2e93', '#d8ff3c', '#ff5a1f', '#75c8ff', '#f0dc5a'];
 type Filter = 'All' | 'PendingApproval' | 'Published' | 'Suspended';
@@ -160,9 +160,11 @@ export function AdminEventsPage() {
           {visible.map((event, index) => {
             const date = getDateParts(event.startsAt);
             const accent = ACCENTS[index % ACCENTS.length];
+            const past = isPast(event.startsAt);
             const canSuspend =
-              event.status === 'Approved' || event.status === 'Published';
-            const canUnsuspend = event.status === 'Suspended';
+              (event.status === 'Approved' || event.status === 'Published') &&
+              !past;
+            const canUnsuspend = event.status === 'Suspended' && !past;
             const status: EventStatus = event.status;
 
             return (

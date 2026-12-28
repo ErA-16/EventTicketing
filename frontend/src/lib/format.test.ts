@@ -3,6 +3,9 @@ import {
   eventStatusClass,
   eventStatusLabel,
   formatCountdown,
+  formatDateLong,
+  formatDateShort,
+  formatDateTime,
   formatHold,
   formatMoney,
   formatNumber,
@@ -41,6 +44,14 @@ describe('number, date and countdown helpers', () => {
 
   it('keeps malformed local input unchanged', () => {
     expect(fromLocalInputValue('not-a-date')).toBe('not-a-date');
+  });
+
+  it('includes the year in short and long date labels', () => {
+    const iso = '2026-12-31T20:05:00Z';
+    expect(formatDateShort(iso)).toBe('Thu, 31 Dec 2026');
+    expect(formatDateTime(iso)).toBe('Thu, 31 Dec 2026 · 9:05 pm');
+    expect(formatDateLong(iso)).toBe('Thursday, 31 December 2026');
+    expect(formatDateShort('2027-01-01T00:05:00Z')).toBe('Fri, 1 Jan 2027');
   });
 
   it('splits a date into Lagos display parts', () => {

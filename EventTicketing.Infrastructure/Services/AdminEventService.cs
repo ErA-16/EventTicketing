@@ -254,6 +254,8 @@ namespace EventTicketing.Infrastructure.Services
             if (entity is null) throw new NotFoundException("Event not found.");
             if (entity.Status != EventStatus.Approved && entity.Status != EventStatus.Published)
                 throw new ConflictException("Only approved or published events can be suspended.");
+            if (entity.StartsAt <= DateTime.UtcNow)
+                throw new ConflictException("Past events cannot be suspended.");
             entity.Status = EventStatus.Suspended;
             await _db.SaveChangesAsync(cancellationToken);
             await InvalidateEventAsync(entity.Id, cancellationToken).ConfigureAwait(false);
@@ -266,6 +268,8 @@ namespace EventTicketing.Infrastructure.Services
             if (entity is null) throw new NotFoundException("Event not found.");
             if (entity.Status != EventStatus.Suspended)
                 throw new ConflictException("Only suspended events can be unsuspended.");
+            if (entity.StartsAt <= DateTime.UtcNow)
+                throw new ConflictException("Past events cannot be unsuspended.");
             entity.Status = EventStatus.Approved;
             await _db.SaveChangesAsync(cancellationToken);
             await InvalidateEventAsync(entity.Id, cancellationToken).ConfigureAwait(false);

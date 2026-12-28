@@ -60,7 +60,7 @@ export function EventCard({ event, index = 0 }: { event: EventSummary; index?: n
         </div>
         <div className="meta">
           <span className="mono" style={{ fontSize: '.68rem' }}>
-            {date.weekday} · {date.time} WAT
+            {date.weekday} · {date.day} {date.month} {date.year} · {date.time} WAT
           </span>
         </div>
         <div className="card-foot">

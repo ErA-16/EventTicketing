@@ -11,6 +11,7 @@ import {
   formatDateTimeLong,
   formatMoney,
   formatNumber,
+  isPast,
 } from '../../lib/format';
 
 export function OrganizerManagePage() {
@@ -105,6 +106,7 @@ export function OrganizerManagePage() {
 
   const sold = event.ticketTypes.reduce((total, tier) => total + tier.sold, 0);
   const held = event.ticketTypes.reduce((total, tier) => total + tier.held, 0);
+  const past = isPast(event.startsAt);
 
   return (
     <div className="wrap sec">
@@ -143,7 +145,7 @@ export function OrganizerManagePage() {
               </button>
             </>
           ) : null}
-          {event.status === 'Approved' ? (
+          {event.status === 'Approved' && !past ? (
             <button
               type="button"
               className="btn btn-lime"
@@ -180,15 +182,21 @@ export function OrganizerManagePage() {
 
       {event.status === 'Approved' ? (
         <div className="banner">
-          <span>Approved! Publish it to make it visible on the public event list.</span>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={publishing}
-            onClick={() => void publish()}
-          >
-            Publish now
-          </button>
+          {past ? (
+            <span>This event has already started, so it can no longer be published.</span>
+          ) : (
+            <>
+              <span>Approved! Publish it to make it visible on the public event list.</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={publishing}
+                onClick={() => void publish()}
+              >
+                Publish now
+              </button>
+            </>
+          )}
         </div>
       ) : null}
 
