@@ -12,5 +12,7 @@ namespace EventTicketing.Application.Interfaces
         Task<WalletResponse> FundAsync(Guid userId, decimal amount, CancellationToken cancellationToken = default);
 
         Task DebitAsync(Guid userId, decimal amount, CancellationToken cancellationToken = default);
+
+        Task CreditAsync(Guid userId, decimal amount, CancellationToken cancellationToken = default);
     }
 }

@@ -84,6 +84,7 @@ export function AdminUsersPage() {
 
   const toggleAdmin = async (user: AdminUser) => {
     const isAdmin = user.roles.includes('Admin');
+    if (isAdmin && user.isMainAdmin) return;
     const action = isAdmin ? 'demote-admin' : 'promote-admin';
     const confirmMessage = isAdmin
       ? `Remove Admin access from ${user.displayName || user.email}?`
@@ -200,6 +201,9 @@ export function AdminUsersPage() {
                                   </span>
                                 ))
                               : '-'}
+                            {user.isMainAdmin ? (
+                              <span className="status s-approved">Main admin</span>
+                            ) : null}
                           </div>
                         </td>
                         <td>
@@ -215,7 +219,15 @@ export function AdminUsersPage() {
                           <button
                             type="button"
                             className="btn btn-ghost"
-                            disabled={busyUserId === user.id}
+                            disabled={
+                              busyUserId === user.id ||
+                              (user.isMainAdmin && user.roles.includes('Admin'))
+                            }
+                            title={
+                              user.isMainAdmin && user.roles.includes('Admin')
+                                ? 'The main admin account cannot be demoted.'
+                                : undefined
+                            }
                             onClick={() => void toggleAdmin(user)}
                           >
                             {busyUserId === user.id

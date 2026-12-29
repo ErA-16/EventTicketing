@@ -248,6 +248,7 @@ builder.Services.AddScoped<IAdminUserService, AdminUserService>();
 builder.Services.AddScoped<IEventQueryService, EventTicketing.Infrastructure.Services.EventQueryService>();
 builder.Services.AddScoped<IStockQueryService, EventTicketing.Infrastructure.Services.StockQueryService>();
 builder.Services.AddScoped<IWalletService, EventTicketing.Infrastructure.Services.WalletService>();
+builder.Services.AddScoped<IPlatformSettingsService, EventTicketing.Infrastructure.Services.PlatformSettingsService>();
 builder.Services.AddScoped<IReservationService, EventTicketing.Infrastructure.Services.ReservationService>();
 builder.Services.AddScoped<ITicketService, EventTicketing.Infrastructure.Services.TicketService>();
 builder.Services.AddScoped<IDataRetentionService, DataRetentionService>();

@@ -51,7 +51,8 @@ namespace EventTicketing.Infrastructure.Services
                 DisplayName = GetDisplayName(user),
                 Email = user.Email ?? string.Empty,
                 Roles = roles.OrderBy(r => r).ToList(),
-                IsSuspended = user.IsSuspended
+                IsSuspended = user.IsSuspended,
+                IsMainAdmin = user.IsMainAdmin
             };
         }
 
@@ -167,7 +168,8 @@ namespace EventTicketing.Infrastructure.Services
                 DisplayName = GetDisplayName(user),
                 Email = user.Email ?? string.Empty,
                 Roles = rolesByUser.GetValueOrDefault(user.Id) ?? new List<string>(),
-                IsSuspended = user.IsSuspended
+                IsSuspended = user.IsSuspended,
+                IsMainAdmin = user.IsMainAdmin
             }).ToList();
 
             return new CursorPage<AdminUserResponse>
@@ -240,6 +242,11 @@ namespace EventTicketing.Infrastructure.Services
             if (!await _userManager.IsInRoleAsync(target, Role.Admin.ToString()))
             {
                 return await MapUserAsync(target, cancellationToken);
+            }
+
+            if (target.IsMainAdmin)
+            {
+                throw new ConflictException("The main admin account cannot be demoted.");
             }
 
             var admins = await _userManager.GetUsersInRoleAsync(Role.Admin.ToString());

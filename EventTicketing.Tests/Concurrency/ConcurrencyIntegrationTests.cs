@@ -147,6 +147,30 @@ namespace EventTicketing.Tests.Concurrency
                 item => item.UserId == winnerId
                     && item.Type == WalletTransactionType.Purchase,
                 TestContext.Current.CancellationToken));
+
+            var commissionPercent = await db.PlatformSettings
+                .AsNoTracking()
+                .Where(settings => settings.Id == EventTicketing.Domain.Entities.PlatformSettings.SingletonId)
+                .Select(settings => settings.CommissionPercent)
+                .SingleAsync(TestContext.Current.CancellationToken);
+            var (commission, organizerNet) = EventTicketing.Application.Common.CommissionRules.Split(50m, commissionPercent);
+            var organizerId = Guid.Parse(organizer.UserId);
+            var mainAdminId = await db.Users
+                .AsNoTracking()
+                .Where(user => user.IsMainAdmin)
+                .Select(user => user.Id)
+                .SingleAsync(TestContext.Current.CancellationToken);
+            var ticket = await db.Tickets.AsNoTracking()
+                .SingleAsync(item => item.EventId == eventEntity.Id, TestContext.Current.CancellationToken);
+
+            Assert.Equal(organizerNet, await GetBalanceAsync(organizerId));
+            var saleRows = await db.WalletTransactions.AsNoTracking()
+                .Where(item => item.Reference == ticket.Code)
+                .ToListAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(3, saleRows.Count);
+            Assert.Equal(0m, saleRows.Sum(item => item.Amount));
+            Assert.Contains(saleRows, item => item.UserId == organizerId && item.Type == WalletTransactionType.TicketSale && item.Amount == organizerNet);
+            Assert.Contains(saleRows, item => item.UserId == mainAdminId && item.Type == WalletTransactionType.PlatformCommission && item.Amount == commission);
         }
 
         [Fact]

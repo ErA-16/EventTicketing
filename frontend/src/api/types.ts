@@ -9,7 +9,11 @@ export type EventStatus =
   | 'Suspended'
   | 'Published';
 
-export type WalletTransactionType = 'Fund' | 'Purchase';
+export type WalletTransactionType =
+  | 'Fund'
+  | 'Purchase'
+  | 'TicketSale'
+  | 'PlatformCommission';
 
 export interface AuthResponse {
   token: string;
@@ -146,6 +150,11 @@ export interface Wallet {
   transactions: WalletTransaction[];
 }
 
+export interface PlatformSettings {
+  commissionPercent: number;
+  isMainAdmin: boolean;
+}
+
 export interface CheckInResponse {
   ticketId: string;
   code: string;
@@ -177,6 +186,7 @@ export interface AdminUser {
   email: string;
   roles: string[];
   isSuspended: boolean;
+  isMainAdmin: boolean;
 }
 
 export interface CursorPage<T> {

@@ -25,6 +25,11 @@ namespace EventTicketing.Tests.Startup
             await scope.Db.UserRoles
                 .Where(userRole => userRole.RoleId == adminRoleId)
                 .ExecuteDeleteAsync(cancellationToken);
+
+            await scope.Db.Users
+                .Where(user => user.IsMainAdmin)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(user => user.IsMainAdmin, false), cancellationToken);
+            scope.Db.ChangeTracker.Clear();
         }
 
         private static async Task<EventTicketing.Infrastructure.Identity.EventTicketingUser> CreateUserAsync(
@@ -70,6 +75,30 @@ namespace EventTicketing.Tests.Startup
             var exception = await Assert.ThrowsAsync<ConflictException>(
                 () => service.DemoteAdminAsync(actor.Id, lastAdmin.Id, cancellationToken));
             Assert.Contains("last Admin", exception.Message);
+        }
+
+        [Fact]
+        public async Task DemoteAdmin_WhenTargetIsMainAdmin_IsBlockedEvenWithOtherAdmins()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+
+            await using var scope = await SeedTestScope.CreateAsync(cancellationToken: cancellationToken);
+            await HideAllAdminRolesAsync(scope, cancellationToken);
+
+            var actor = await CreateUserAsync(scope, TestRun.NewEmail("main-admin-actor"), Role.Admin.ToString(), cancellationToken);
+            var mainAdmin = await CreateUserAsync(scope, TestRun.NewEmail("main-admin-target"), Role.Admin.ToString(), cancellationToken);
+            mainAdmin.IsMainAdmin = true;
+            await scope.Db.SaveChangesAsync(cancellationToken);
+
+            var service = new AdminUserService(scope.Db, scope.UserManager);
+            var exception = await Assert.ThrowsAsync<ConflictException>(
+                () => service.DemoteAdminAsync(actor.Id, mainAdmin.Id, cancellationToken));
+
+            Assert.Contains("main admin", exception.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("Admin", await scope.UserManager.GetRolesAsync(mainAdmin));
+            Assert.True(await scope.Db.Users.AsNoTracking().AnyAsync(
+                user => user.Id == mainAdmin.Id && user.IsMainAdmin,
+                cancellationToken));
         }
 
         [Fact]

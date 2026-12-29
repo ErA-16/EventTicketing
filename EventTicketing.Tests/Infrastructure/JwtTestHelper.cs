@@ -1,11 +1,41 @@
 using System;
+using System.Collections.Generic;
+using System.IdentityModel.Tokens.Jwt;
+using System.Linq;
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
+using Microsoft.IdentityModel.Tokens;
 
 namespace EventTicketing.Tests.Infrastructure
 {
     public static class JwtTestHelper
     {
+        public static string CreateAccessToken(Guid userId, params string[] roles)
+        {
+            var claims = new List<Claim>
+            {
+                new("sub", userId.ToString()),
+                new("email", $"user-{userId:N}@example.invalid")
+            };
+            claims.AddRange(roles.Select(role => new Claim("role", role)));
+
+            var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(ApiFactory.JwtKey));
+            var token = new JwtSecurityToken(
+                issuer: "EventTicketing.Tests",
+                audience: "EventTicketing.Tests",
+                claims: claims,
+                notBefore: DateTime.UtcNow.AddMinutes(-1),
+                expires: DateTime.UtcNow.AddMinutes(5),
+                signingCredentials: new SigningCredentials(key, SecurityAlgorithms.HmacSha256));
+
+            var handler = new JwtSecurityTokenHandler
+            {
+                OutboundClaimTypeMap = new Dictionary<string, string>()
+            };
+            return handler.WriteToken(token);
+        }
+
         private static byte[] DecodePayload(string token)
         {
             var parts = token.Split('.');

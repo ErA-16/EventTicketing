@@ -29,6 +29,11 @@ namespace EventTicketing.Tests.Startup
             await scope.Db.AdminAuditLogs
                 .Where(log => log.Action == "AdminBootstrap")
                 .ExecuteDeleteAsync(cancellationToken);
+
+            await scope.Db.Users
+                .Where(user => user.IsMainAdmin)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(user => user.IsMainAdmin, false), cancellationToken);
+            scope.Db.ChangeTracker.Clear();
         }
 
         private static async Task<EventTicketingUser> CreateUserAsync(
@@ -96,6 +101,8 @@ namespace EventTicketing.Tests.Startup
 
             Assert.DoesNotContain("Admin", await scope.UserManager.GetRolesAsync(existing));
             Assert.Contains("Attendee", await scope.UserManager.GetRolesAsync(existing));
+            Assert.False(existing.IsMainAdmin);
+            Assert.False(await scope.Db.Users.AsNoTracking().AnyAsync(user => user.IsMainAdmin, cancellationToken));
             Assert.Empty(await scope.Db.AdminAuditLogs.Where(log => log.Action == "AdminBootstrap").ToListAsync(cancellationToken));
         }
 
@@ -120,6 +127,13 @@ namespace EventTicketing.Tests.Startup
             Assert.NotNull(created);
             Assert.NotEqual(TestRun.Password, created.PasswordHash);
             Assert.Contains("Admin", await scope.UserManager.GetRolesAsync(created));
+            Assert.True(await scope.Db.Users.AsNoTracking().AnyAsync(
+                user => user.Id == created.Id && user.IsMainAdmin,
+                cancellationToken));
+            Assert.Equal(created.Id, await scope.Db.Users.AsNoTracking()
+                .Where(user => user.IsMainAdmin)
+                .Select(user => user.Id)
+                .SingleAsync(cancellationToken));
             Assert.True(await scope.Db.Wallets.AnyAsync(w => w.UserId == created.Id, cancellationToken));
             Assert.Single(await scope.Db.AdminAuditLogs.Where(log => log.Action == "AdminBootstrap").ToListAsync(cancellationToken));
 
@@ -168,6 +182,9 @@ namespace EventTicketing.Tests.Startup
                 .ToListAsync(cancellationToken);
             Assert.Single(markers);
             Assert.Equal(existing.Id, markers[0].ActorUserId);
+            Assert.True(await scope.Db.Users.AsNoTracking().AnyAsync(
+                user => user.Id == existing.Id && user.IsMainAdmin,
+                cancellationToken));
         }
     }
 }

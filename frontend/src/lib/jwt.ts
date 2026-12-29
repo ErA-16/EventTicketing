@@ -14,23 +14,28 @@ const NAME_IDENTIFIER_CLAIM =
   'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier';
 const EMAIL_CLAIM = 'http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress';
 
-function normalizeRole(value: unknown): Role | null {
+function collectRoles(value: unknown, into: Role[]): void {
   if (Array.isArray(value)) {
     for (const item of value) {
-      const role = normalizeRole(item);
-      if (role) {
-        return role;
-      }
+      collectRoles(item, into);
     }
-    return null;
-  }
-
-  if (typeof value !== 'string') {
-    return null;
+    return;
   }
 
   if (value === 'Admin' || value === 'Organizer' || value === 'Attendee') {
-    return value;
+    into.push(value);
+  }
+}
+
+function resolveRole(payload: TokenPayload): Role | null {
+  const roles: Role[] = [];
+  collectRoles(payload.role, roles);
+  collectRoles(payload[ROLE_CLAIM], roles);
+
+  for (const candidate of ['Admin', 'Organizer', 'Attendee'] as const) {
+    if (roles.includes(candidate)) {
+      return candidate;
+    }
   }
 
   return null;
@@ -63,10 +68,7 @@ export function getUserFromToken(token: string): AuthUser | null {
     return null;
   }
 
-  const role =
-    normalizeRole(payload.role) ??
-    normalizeRole(payload[ROLE_CLAIM]) ??
-    null;
+  const role = resolveRole(payload);
 
   if (!role) {
     return null;

@@ -9,6 +9,7 @@ namespace EventTicketing.Infrastructure.Persistence
     {
         public const long AdminRosterKey = 48271930561L;
         public const long DemoCalendarKey = 48271930562L;
+        public const long PlatformSettingsKey = 48271930563L;
 
         public static async Task AcquireAsync(
             AppDbContext db,

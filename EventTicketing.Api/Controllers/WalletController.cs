@@ -33,6 +33,7 @@ namespace EventTicketing.Api.Controllers
         }
 
         [HttpPost("fund")]
+        [Authorize(Roles = "Attendee")]
         [EnableRateLimiting("wallet")]
         public async Task<IActionResult> Fund([FromBody] FundWalletRequest request, CancellationToken cancellationToken)
         {

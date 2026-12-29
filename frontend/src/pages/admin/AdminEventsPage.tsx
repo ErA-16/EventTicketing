@@ -241,10 +241,19 @@ export function AdminEventsPage() {
                       Review
                     </Link>
                   ) : null}
-                  {event.status === 'Published' ? (
+                  {event.status === 'Published' && !past ? (
                     <Link className="btn btn-ghost btn-sm" to={`/events/${event.id}`}>
                       Public page
                     </Link>
+                  ) : null}
+                  {event.status === 'Published' && past ? (
+                    <span
+                      className="mono muted"
+                      style={{ fontSize: '.72rem' }}
+                      title="Past events are hidden from the public page."
+                    >
+                      Past · hidden from public
+                    </span>
                   ) : null}
                 </div>
               </article>

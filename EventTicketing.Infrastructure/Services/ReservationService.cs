@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -191,6 +192,61 @@ namespace EventTicketing.Infrastructure.Services
                     Amount = -reservation.PriceAtReservation,
                     CreatedAt = now
                 });
+
+                var commissionPercent = await _db.PlatformSettings
+                    .AsNoTracking()
+                    .Where(s => s.Id == PlatformSettings.SingletonId)
+                    .Select(s => (decimal?)s.CommissionPercent)
+                    .SingleOrDefaultAsync(cancellationToken)
+                    .ConfigureAwait(false)
+                    ?? throw new ConflictException("Platform settings are not configured.");
+
+                var (commission, organizerNet) = CommissionRules.Split(
+                    reservation.PriceAtReservation,
+                    commissionPercent);
+
+                if (organizerNet > 0)
+                {
+                    var organizerId = await _db.Events
+                        .AsNoTracking()
+                        .Where(e => e.Id == reservation.EventId)
+                        .Select(e => e.OrganizerId)
+                        .SingleAsync(cancellationToken)
+                        .ConfigureAwait(false);
+
+                    await _walletService.CreditAsync(organizerId, organizerNet, cancellationToken).ConfigureAwait(false);
+                    _db.WalletTransactions.Add(new WalletTransaction
+                    {
+                        Id = Guid.NewGuid(),
+                        UserId = organizerId,
+                        Type = WalletTransactionType.TicketSale,
+                        Reference = ticket.Code,
+                        Amount = organizerNet,
+                        CreatedAt = now
+                    });
+                }
+
+                if (commission > 0)
+                {
+                    var mainAdminId = await _db.Users
+                        .AsNoTracking()
+                        .Where(u => u.IsMainAdmin)
+                        .Select(u => (Guid?)u.Id)
+                        .SingleOrDefaultAsync(cancellationToken)
+                        .ConfigureAwait(false)
+                        ?? throw new ConflictException("Main admin account is not configured.");
+
+                    await _walletService.CreditAsync(mainAdminId, commission, cancellationToken).ConfigureAwait(false);
+                    _db.WalletTransactions.Add(new WalletTransaction
+                    {
+                        Id = Guid.NewGuid(),
+                        UserId = mainAdminId,
+                        Type = WalletTransactionType.PlatformCommission,
+                        Reference = ticket.Code,
+                        Amount = commission,
+                        CreatedAt = now
+                    });
+                }
 
                 await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             }

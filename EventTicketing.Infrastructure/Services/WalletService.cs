@@ -81,6 +81,20 @@ namespace EventTicketing.Infrastructure.Services
 
         public async Task<WalletResponse> FundAsync(Guid userId, decimal amount, CancellationToken cancellationToken = default)
         {
+            var roles = await (
+                from userRole in _db.UserRoles
+                join role in _db.Roles on userRole.RoleId equals role.Id
+                where userRole.UserId == userId
+                select role.Name).ToListAsync(cancellationToken).ConfigureAwait(false);
+
+            var isAttendeeOnly = roles.Contains(Role.Attendee.ToString())
+                && !roles.Contains(Role.Organizer.ToString())
+                && !roles.Contains(Role.Admin.ToString());
+            if (!isAttendeeOnly)
+            {
+                throw new ForbiddenException("Only attendee accounts can fund a wallet.");
+            }
+
             if (amount <= 0 || amount > 10000)
             {
                 throw new RequestValidationException(new[] { "Amount must be between 0.01 and 10000." });
@@ -134,6 +148,28 @@ namespace EventTicketing.Infrastructure.Services
             if (updated == 0)
             {
                 throw new ConflictException("Insufficient wallet balance.");
+            }
+        }
+
+        public async Task CreditAsync(Guid userId, decimal amount, CancellationToken cancellationToken = default)
+        {
+            if (amount <= 0)
+            {
+                throw new RequestValidationException(new[] { "Credit amount must be greater than zero." });
+            }
+
+            await _db.Database.ExecuteSqlInterpolatedAsync(
+                $"""INSERT INTO "Wallets" ("Id", "UserId", "Balance") VALUES ({Guid.NewGuid()}, {userId}, 0) ON CONFLICT ("UserId") DO NOTHING""",
+                cancellationToken).ConfigureAwait(false);
+
+            var updated = await _db.Wallets
+                .Where(w => w.UserId == userId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(w => w.Balance, w => w.Balance + amount), cancellationToken)
+                .ConfigureAwait(false);
+
+            if (updated == 0)
+            {
+                throw new ConflictException("Wallet could not be credited.");
             }
         }
     }

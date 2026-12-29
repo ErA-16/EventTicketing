@@ -19,6 +19,7 @@ namespace EventTicketing.Infrastructure.Persistence
         public DbSet<RefreshToken> RefreshTokens { get; set; }
         public DbSet<WalletTransaction> WalletTransactions { get; set; }
         public DbSet<AdminAuditLog> AdminAuditLogs { get; set; }
+        public DbSet<PlatformSettings> PlatformSettings { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
@@ -27,6 +28,30 @@ namespace EventTicketing.Infrastructure.Persistence
             builder.Entity<EventTicketingUser>(entity =>
             {
                 entity.Property(u => u.OrganizationName).HasMaxLength(200);
+                entity.HasIndex(u => u.IsMainAdmin)
+                      .IsUnique()
+                      .HasFilter("\"IsMainAdmin\" = true");
+            });
+
+            builder.Entity<PlatformSettings>(entity =>
+            {
+                entity.ToTable("PlatformSettings");
+                entity.HasKey(s => s.Id);
+                entity.Property(s => s.Id).ValueGeneratedNever();
+                entity.Property(s => s.CommissionPercent).HasPrecision(5, 2);
+                entity.Property(s => s.UpdatedAt).HasColumnType("timestamp with time zone");
+
+                entity.ToTable(tb => tb.HasCheckConstraint(
+                    "CK_PlatformSettings_CommissionPercent_Range",
+                    "\"CommissionPercent\" >= 10 AND \"CommissionPercent\" <= 50"));
+
+                entity.HasData(new PlatformSettings
+                {
+                    Id = 1,
+                    CommissionPercent = 10m,
+                    UpdatedAt = null,
+                    UpdatedByUserId = null
+                });
             });
 
             builder.Entity<Wallet>(entity =>

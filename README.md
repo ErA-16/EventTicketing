@@ -26,7 +26,7 @@ Before I wrote any code I wrote a brief: who uses it, what each person can and c
 
 **🎪 Organisers** create events with ticket tiers and early-bird pricing, upload a cover image, submit for approval, then publish when ready, and check tickets in at the gate.
 
-**🛡️ Admins** approve or reject events (with a reason), suspend events or organisers, and browse users.
+**🛡️ Admins** approve or reject events (with a reason), suspend events or organisers, and manage users. Exactly one account is the **main admin**: it cannot be demoted, receives platform commission, and is the only admin who can change the commission rate (10%–50%). Other admins act as moderators with read-only settings access.
 
 **Publish flow (Option B):** admin approval is required, but approval does not auto-publish. The organiser publishes when ready. If an event is suspended and later unsuspended, it returns to Approved and the organiser publishes again. Once an event's start time has passed, it can no longer be suspended, unsuspended, or published.
 
@@ -70,7 +70,19 @@ Short-lived access tokens (15 min) plus rotating refresh tokens with an 8-hour i
 - **Known trade-offs:** `localStorage` is readable by JavaScript, so XSS could steal tokens. Two tabs refreshing at the exact same moment are not coordinated, so the second tab counts as token reuse and signs the family out. Moving the refresh token to an `HttpOnly` cookie and adding active-session/device metadata are separate future hardening steps.
 
 ### 🚫 Suspension without rewriting data
-Suspending an organiser sets one flag. Public queries hide their events. Nothing is looped and rewritten, and unsuspending is instant.
+Suspending an organiser sets one flag. Public queries hide their events. Nothing is looped and rewritten, and unsuspending is instant. Public list and detail also only show events with a future `StartsAt` (past events are hidden history, so their old `/events/{id}` link returns `404`). Admin and organiser screens only link to "Public page" / "View live" while an event is published **and** still in the future.
+
+### 💼 Ticket money split and wallet rules
+Every paid ticket moves money inside the **same database transaction** that debits the attendee and issues the ticket:
+
+1. **Attendee** wallet is debited the full ticket price (`Purchase`).
+2. **Main admin** wallet is credited the platform commission (`PlatformCommission`).
+3. **Organizer** wallet is credited the net remainder (`TicketSale`).
+
+- **Split math:** `commission = round(price × percent / 100, 2 decimals, AwayFromZero)` and `organizerNet = price − commission`, so the three legs always sum to zero and never lose a kobo to rounding. Zero-value legs are skipped (e.g. free tickets write no commission/sale rows). Credits run in a fixed order (organizer, then main admin) to avoid lock-order deadlocks.
+- **Rate changes:** stored in a `PlatformSettings` singleton row (seeded at **10%**, allowed **10–50%** with up to 2 decimals). `GET /api/v1/admin/settings` returns `{ commissionPercent, isMainAdmin }` to any Admin; `PUT /api/v1/admin/settings/commission` is main-admin only and writes an `UpdateCommission` audit log row. A rate change affects **future** ticket payments only — paid sales and idempotent replays are never recalculated.
+- **Funding and read-only roles:** `GET /api/v1/wallet` works for every role. `POST /api/v1/wallet/fund` is restricted to pure **Attendee** accounts at both the controller (`[Authorize(Roles = "Attendee")]`) and the service (rejects anyone who also holds `Organizer` or `Admin`, covering promoted admins whose old roles weren't removed). Organizer and Admin wallets are read-only in the UI and show `TicketSale` / `PlatformCommission` ledger entries.
+- **Main admin invariants:** `AspNetUsers.IsMainAdmin` has a partial unique index (`WHERE "IsMainAdmin" = true`) so at most one account can hold it; migration backfills the original bootstrap admin. Demoting the main admin returns `409`, and `AdminUsers` UI shows a "Main admin" badge with demotion disabled.
 
 ---
 
@@ -121,7 +133,7 @@ Dependencies only point inward. Every handled error comes back as `{ code, messa
 | **Auth** | ASP.NET Core Identity (GUID keys), JWT, rotating refresh tokens |
 | **Data** | PostgreSQL (Neon), Redis (optional, safe fallback), Cloudflare R2 |
 | **Frontend** | React 19, Vite, TypeScript, React Router 7, plain CSS |
-| **Tests** | xUnit v3 integration tests, Vitest, Playwright, k6 load tests |
+| **Tests** | xUnit v3 integration + unit tests, Vitest, Playwright, k6 load tests |
 | **Packaging** | Docker multi-stage build |
 | **Hosting** | Render (API), Cloudflare Pages (frontend) |
 
@@ -142,7 +154,7 @@ dotnet user-secrets set "Jwt:Key" "<at-least-32-random-characters>"
 dotnet user-secrets set "Seed:AdminEmail" "<admin-email>"
 dotnet user-secrets set "Seed:AdminPassword" "<strong-password>"
 
-# Database
+# Database (Program.cs does not auto-apply migrations at startup)
 $env:ASPNETCORE_ENVIRONMENT="Development"
 dotnet ef database update --project EventTicketing.Infrastructure --startup-project EventTicketing.Api
 
@@ -178,8 +190,8 @@ In Production, `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownIPNetwo
 
 | Check | How to run | What it covers |
 | --- | --- | --- |
-| Backend | `dotnet test EventTicketing.Tests/EventTicketing.Tests.csproj` | 60+ xUnit integration tests against a real PostgreSQL database: auth, workflows, stock races, wallet races and concurrent scans |
-| Frontend | `npm test`, `npm run test:e2e` (in `frontend/`) | 38 Vitest tests, plus Playwright flows for public and authenticated journeys |
+| Backend | Build `EventTicketing.slnx`, then run `EventTicketing.Tests/bin/Debug/net10.0/EventTicketing.Tests.exe` (xUnit v3 executable; run sequentially against one DB) | Integration, concurrency, startup and unit tests against real PostgreSQL: auth, workflows, stock races, wallet races, attendee-only funding, main-admin commission settings and ticket money splits |
+| Frontend | `npm test`, `npm run lint`, `npm run build` (in `frontend/`) | 59 Vitest tests (including JWT role precedence, wallet role states/labels, main-admin settings form, main-admin demotion guard, and past-event public-page link rules), oxlint and `tsc -b` + Vite build |
 | Concurrency tests | [`ConcurrencyIntegrationTests.cs`](EventTicketing.Tests/Concurrency/ConcurrencyIntegrationTests.cs) | The last ticket under concurrent buyers is sold exactly once; the same idempotency key under concurrent buyers replays one ticket; two events on one wallet charge at most once |
 
 **Load (k6) results:**
@@ -192,7 +204,8 @@ In Production, `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownIPNetwo
 
 ## Honest limitations
 
-- Wallet funding is a **demo feature** (no real payment provider yet). Planned rule: only Attendees can fund/pay; Organizers receive ticket-sale credits; Admins have wallets but no funding.
+- Wallet funding is still a **demo feature** (no real payment provider yet, and the `/wallet/fund` endpoint is not yet gated behind the demo-mode flag — do that before enabling real Dodo payments). Attendee-only funding, organizer net credits and main-admin commission are enforced now.
+- Platform commission currently accumulates in the **main admin's personal wallet** (there is no separate platform treasury account yet). Withdrawals, manual transfers and refunds are not available; Dodo (sandbox first, webhook-verified and idempotent) will handle real money capture, top-ups and refunds later while the ledger stays in Postgres and no bank details are stored.
 - Refresh tokens are stored in `localStorage`, and simultaneous refreshes in two different tabs are not coordinated (HttpOnly cookie storage is planned hardening).
 - No password reset or email delivery yet (Clerk planned later).
 - Demo/seed data is guarded by explicit env flags: one-time admin bootstrap (`AdminBootstrap` audit marker), no silent role promotion, and a rolling demo calendar that keeps at least 3 future published events without mutating existing ones.
@@ -202,7 +215,7 @@ In Production, `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownIPNetwo
 ## What's next
 
 - [x] Safe admin bootstrap + admin role management (no silent seeding)
-- [ ] Wallet rules hardening (attendee-only funding, organizer ticket-sale credits)
+- [x] Wallet rules hardening (attendee-only funding, organizer net ticket-sale credits, main-admin commission split + settings UI)
 - [x] Refresh-token rotation contract fix (API + frontend, strict one-time use)
 - [ ] HttpOnly cookie refresh-token storage and cross-tab refresh coordination
 - [ ] Real payment provider (Dodo)

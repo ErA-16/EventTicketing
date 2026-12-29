@@ -155,10 +155,13 @@ export function OrganizerManagePage() {
               {publishing ? 'Publishing…' : 'Publish event'} <ArrowIcon />
             </button>
           ) : null}
-          {event.status === 'Published' ? (
+          {event.status === 'Published' && !past ? (
             <Link className="btn" to={`/events/${event.id}`}>
               View public page <ArrowIcon />
             </Link>
+          ) : null}
+          {event.status === 'Published' && past ? (
+            <span className="muted">Past event — hidden from public page</span>
           ) : null}
         </div>
       </div>

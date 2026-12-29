@@ -212,5 +212,100 @@ namespace EventTicketing.Tests.Integration
                 new { amount = 100m });
             Assert.Equal(HttpStatusCode.Unauthorized, fundResponse.StatusCode);
         }
+
+        [Fact]
+        public async Task Fund_OrganizerAndPureAdminTokens_AreForbiddenButWalletIsReadable()
+        {
+            var organizer = await AuthHelper.RegisterOrganizerAsync(_client);
+            var attendee = await RegisterAttendeeAsync();
+            var pureAdminToken = JwtTestHelper.CreateAccessToken(Guid.Parse(attendee.UserId), "Admin");
+
+            var organizerFund = await AuthHelper.SendJsonAsync(
+                _client,
+                HttpMethod.Post,
+                "/api/v1/wallet/fund",
+                new { amount = 100m },
+                organizer.AccessToken);
+            Assert.Equal(HttpStatusCode.Forbidden, organizerFund.StatusCode);
+
+            var pureAdminFund = await AuthHelper.SendJsonAsync(
+                _client,
+                HttpMethod.Post,
+                "/api/v1/wallet/fund",
+                new { amount = 100m },
+                pureAdminToken);
+            Assert.Equal(HttpStatusCode.Forbidden, pureAdminFund.StatusCode);
+
+            var organizerWallet = await AuthHelper.GetAsync(_client, "/api/v1/wallet", organizer.AccessToken);
+            Assert.Equal(HttpStatusCode.OK, organizerWallet.StatusCode);
+            var organizerBalance = await organizerWallet.Content.ReadFromJsonAsync<WalletResponse>(
+                JsonOptions,
+                TestContext.Current.CancellationToken);
+            Assert.Equal(0m, organizerBalance!.Balance);
+
+            var adminWallet = await AuthHelper.GetAsync(_client, "/api/v1/wallet", pureAdminToken);
+            Assert.Equal(HttpStatusCode.OK, adminWallet.StatusCode);
+        }
+
+        [Fact]
+        public async Task Fund_PromotedAttendeeWithAdminRole_IsBlockedByServiceGuard()
+        {
+            var attendee = await RegisterAttendeeAsync();
+            var seedAdmin = await AuthHelper.CreateAdminAsync(_client);
+
+            var promote = await AuthHelper.SendJsonAsync(
+                _client,
+                HttpMethod.Post,
+                $"/api/v1/admin/users/{attendee.UserId}/promote-admin",
+                token: seedAdmin.AccessToken);
+            Assert.Equal(HttpStatusCode.OK, promote.StatusCode);
+
+            var promotedLogin = await AuthHelper.LoginAsync(_client, attendee.Email, attendee.Password);
+            var fund = await AuthHelper.SendJsonAsync(
+                _client,
+                HttpMethod.Post,
+                "/api/v1/wallet/fund",
+                new { amount = 100m },
+                promotedLogin.AccessToken);
+            Assert.Equal(HttpStatusCode.Forbidden, fund.StatusCode);
+            var error = await ReadJsonAsync(fund);
+            Assert.Equal("forbidden", error.GetProperty("code").GetString());
+
+            await using var db = TestDatabase.CreateDbContext();
+            var balance = await db.Wallets
+                .Where(wallet => wallet.UserId == Guid.Parse(attendee.UserId))
+                .Select(wallet => wallet.Balance)
+                .SingleOrDefaultAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(0m, balance);
+        }
+
+        [Fact]
+        public async Task CreditAsync_ConcurrentCreditsCreateSingleWalletAndSumBalances()
+        {
+            var attendee = await RegisterAttendeeAsync();
+            var userId = Guid.Parse(attendee.UserId);
+            var cancellationToken = TestContext.Current.CancellationToken;
+
+            await Task.WhenAll(Enumerable.Range(0, 8).Select(async _ =>
+            {
+                await using var db = TestDatabase.CreateDbContext();
+                var service = new EventTicketing.Infrastructure.Services.WalletService(db);
+                await service.CreditAsync(userId, 12.50m, cancellationToken);
+            }));
+
+            await using var verifyDb = TestDatabase.CreateDbContext();
+            var wallet = await verifyDb.Wallets.AsNoTracking()
+                .SingleAsync(item => item.UserId == userId, cancellationToken);
+            Assert.Equal(100m, wallet.Balance);
+            Assert.Equal(1, await verifyDb.Wallets.CountAsync(item => item.UserId == userId, cancellationToken));
+
+            var invalidCredit = async () =>
+            {
+                await using var db = TestDatabase.CreateDbContext();
+                var service = new EventTicketing.Infrastructure.Services.WalletService(db);
+                await service.CreditAsync(userId, 0m, cancellationToken);
+            };
+            await Assert.ThrowsAsync<EventTicketing.Application.Common.RequestValidationException>(invalidCredit);
+        }
     }
 }

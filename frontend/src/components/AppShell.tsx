@@ -100,6 +100,10 @@ export function AppShell() {
                 <NavLink className="chip" to="/organizer/check-in">
                   Check in
                 </NavLink>
+                <NavLink className="chip" to="/wallet">
+                  <WalletIcon />
+                  Wallet
+                </NavLink>
                 <span className="chip static">{user?.name}</span>
                 <button type="button" className="chip" onClick={() => void logout()}>
                   Log out
@@ -120,6 +124,13 @@ export function AppShell() {
                 </NavLink>
                 <NavLink className="chip" to="/admin/users">
                   Users
+                </NavLink>
+                <NavLink className="chip" to="/wallet">
+                  <WalletIcon />
+                  Wallet
+                </NavLink>
+                <NavLink className="chip" to="/admin/settings">
+                  Settings
                 </NavLink>
                 <button type="button" className="chip" onClick={() => void logout()}>
                   Log out
@@ -233,6 +244,13 @@ export function AppShell() {
                     >
                       Check in
                     </NavLink>
+                    <NavLink
+                      className="menu-link"
+                      to="/wallet"
+                      onClick={() => setMenuOpen(false)}
+                    >
+                      Wallet
+                    </NavLink>
                     <span className="menu-account">{user?.name}</span>
                     <button
                       type="button"
@@ -274,6 +292,20 @@ export function AppShell() {
                       onClick={() => setMenuOpen(false)}
                     >
                       Users
+                    </NavLink>
+                    <NavLink
+                      className="menu-link"
+                      to="/wallet"
+                      onClick={() => setMenuOpen(false)}
+                    >
+                      Wallet
+                    </NavLink>
+                    <NavLink
+                      className="menu-link"
+                      to="/admin/settings"
+                      onClick={() => setMenuOpen(false)}
+                    >
+                      Settings
                     </NavLink>
                     <button
                       type="button"

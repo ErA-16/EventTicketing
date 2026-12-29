@@ -6,7 +6,7 @@ import {
   useLocation,
 } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
-import { RequireRole } from './components/RequireAuth';
+import { RequireAuth, RequireRole } from './components/RequireAuth';
 import { AuthProvider } from './context/AuthContext';
 import { ToastProvider } from './context/ToastContext';
 import { AuthPage } from './pages/AuthPage';
@@ -14,6 +14,7 @@ import { NotFoundPage } from './pages/NotFoundPage';
 import { AdminEventsPage } from './pages/admin/AdminEventsPage';
 import { AdminOrganizersPage } from './pages/admin/AdminOrganizersPage';
 import { AdminReviewPage } from './pages/admin/AdminReviewPage';
+import { AdminSettingsPage } from './pages/admin/AdminSettingsPage';
 import { AdminUsersPage } from './pages/admin/AdminUsersPage';
 import { CheckoutPage } from './pages/attendee/CheckoutPage';
 import { EventPage } from './pages/attendee/EventPage';
@@ -67,9 +68,9 @@ function App() {
               <Route
                 path="wallet"
                 element={
-                  <RequireRole role="Attendee">
+                  <RequireAuth>
                     <WalletPage />
-                  </RequireRole>
+                  </RequireAuth>
                 }
               />
 
@@ -143,6 +144,14 @@ function App() {
                 element={
                   <RequireRole role="Admin">
                     <AdminUsersPage />
+                  </RequireRole>
+                }
+              />
+              <Route
+                path="admin/settings"
+                element={
+                  <RequireRole role="Admin">
+                    <AdminSettingsPage />
                   </RequireRole>
                 }
               />

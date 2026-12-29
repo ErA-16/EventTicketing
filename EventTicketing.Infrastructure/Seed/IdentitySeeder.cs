@@ -33,6 +33,22 @@ namespace EventTicketing.Infrastructure.Seed
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        private static async Task EnsureMainAdminFlagAsync(
+            AppDbContext db,
+            EventTicketingUser admin,
+            CancellationToken cancellationToken = default)
+        {
+            if (admin.IsMainAdmin) return;
+
+            var hasMainAdmin = await db.Users
+                .AnyAsync(u => u.IsMainAdmin, cancellationToken)
+                .ConfigureAwait(false);
+            if (hasMainAdmin) return;
+
+            admin.IsMainAdmin = true;
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         private static async Task SeedAdminAsync(IServiceProvider serviceProvider)
         {
             var configuration = serviceProvider.GetRequiredService<IConfiguration>();
@@ -80,16 +96,18 @@ namespace EventTicketing.Infrastructure.Seed
             {
                 if (await userManager.IsInRoleAsync(existingUser, adminRole).ConfigureAwait(false))
                 {
+                    await EnsureMainAdminFlagAsync(db, existingUser).ConfigureAwait(false);
                     if (bootstrapOnlyWhenNoAdmin)
                     {
                         await EnsureBootstrapMarkerAsync(
                             db,
                             existingUser.Id,
                             "Existing Admin detected; one-time bootstrap consumed.").ConfigureAwait(false);
-                        if (transaction is not null)
-                        {
-                            await transaction.CommitAsync().ConfigureAwait(false);
-                        }
+                    }
+
+                    if (transaction is not null)
+                    {
+                        await transaction.CommitAsync().ConfigureAwait(false);
                     }
 
                     logger.LogInformation("Admin seeding skipped: configured admin account already exists.");
@@ -105,6 +123,7 @@ namespace EventTicketing.Infrastructure.Seed
             if (bootstrapOnlyWhenNoAdmin && existingAdmins.Count > 0)
             {
                 var existingAdmin = existingAdmins.OrderBy(user => user.Id).First();
+                await EnsureMainAdminFlagAsync(db, existingAdmin).ConfigureAwait(false);
                 await EnsureBootstrapMarkerAsync(
                     db,
                     existingAdmin.Id,
@@ -151,6 +170,8 @@ namespace EventTicketing.Infrastructure.Seed
                     Balance = 0m
                 });
             }
+
+            await EnsureMainAdminFlagAsync(db, admin).ConfigureAwait(false);
 
             await EnsureBootstrapMarkerAsync(
                 db,

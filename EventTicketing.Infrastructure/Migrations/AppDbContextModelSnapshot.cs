@@ -122,6 +122,36 @@ namespace EventTicketing.Infrastructure.Migrations
                     b.ToTable("Events", (string)null);
                 });
 
+            modelBuilder.Entity("EventTicketing.Domain.Entities.PlatformSettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("CommissionPercent")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("numeric(5,2)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("PlatformSettings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_PlatformSettings_CommissionPercent_Range", "\"CommissionPercent\" >= 10 AND \"CommissionPercent\" <= 50");
+                        });
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            CommissionPercent = 10m
+                        });
+                });
+
             modelBuilder.Entity("EventTicketing.Domain.Entities.RefreshToken", b =>
                 {
                     b.Property<Guid>("Id")
@@ -409,6 +439,9 @@ namespace EventTicketing.Infrastructure.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<bool>("IsMainAdmin")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("IsSuspended")
                         .HasColumnType("boolean");
 
@@ -454,6 +487,10 @@ namespace EventTicketing.Infrastructure.Migrations
                         .HasColumnType("character varying(256)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("IsMainAdmin")
+                        .IsUnique()
+                        .HasFilter("\"IsMainAdmin\" = true");
 
                     b.HasIndex("NormalizedEmail")
                         .HasDatabaseName("EmailIndex");

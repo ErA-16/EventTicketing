@@ -203,7 +203,7 @@ export function OrganizerEventsPage() {
                       {publishingId === event.id ? 'Publishing…' : 'Publish'}
                     </button>
                   ) : null}
-                  {event.status === 'Published' ? (
+                  {event.status === 'Published' && !past ? (
                     <Link className="btn btn-sm" to={`/events/${event.id}`}>
                       View live
                     </Link>
