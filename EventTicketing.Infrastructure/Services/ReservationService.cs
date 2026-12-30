@@ -113,6 +113,75 @@ namespace EventTicketing.Infrastructure.Services
             }
         }
 
+        private static void EnsureSaleWindowOpen(Event eventEntity, TicketType ticketType, DateTime now)
+        {
+            if (now < ticketType.SalesOpenAt)
+            {
+                throw new ConflictException("Ticket sales have not opened yet.");
+            }
+
+            if (now >= eventEntity.StartsAt)
+            {
+                throw new ConflictException("Ticket sales have closed.");
+            }
+        }
+
+        private async Task<(Event Event, TicketType TicketType, DateTime Now)> LockAndValidateSaleContextAsync(
+            Guid eventId,
+            Guid ticketTypeId,
+            bool lockTicketTypeForUpdate,
+            CancellationToken cancellationToken)
+        {
+            var eventEntity = await _db.Events
+                .FromSqlInterpolated($"SELECT * FROM \"Events\" WHERE \"Id\" = {eventId} FOR SHARE")
+                .AsNoTracking()
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            if (eventEntity is null || eventEntity.Status != EventStatus.Published)
+            {
+                throw new NotFoundException("Event not found.");
+            }
+
+            var organizer = await _db.Users
+                .FromSqlInterpolated($"SELECT * FROM \"AspNetUsers\" WHERE \"Id\" = {eventEntity.OrganizerId} FOR SHARE")
+                .AsNoTracking()
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            if (organizer is null || organizer.IsSuspended)
+            {
+                throw new NotFoundException("Event not found.");
+            }
+
+            TicketType? ticketType;
+            if (lockTicketTypeForUpdate)
+            {
+                ticketType = await _db.TicketTypes
+                    .FromSqlInterpolated($"SELECT * FROM \"TicketTypes\" WHERE \"Id\" = {ticketTypeId} AND \"EventId\" = {eventId} FOR UPDATE")
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                ticketType = await _db.TicketTypes
+                    .FromSqlInterpolated($"SELECT * FROM \"TicketTypes\" WHERE \"Id\" = {ticketTypeId} AND \"EventId\" = {eventId} FOR SHARE")
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            if (ticketType is null)
+            {
+                throw new NotFoundException("Ticket type not found.");
+            }
+
+            var now = DateTime.UtcNow;
+            EnsureSaleWindowOpen(eventEntity, ticketType, now);
+            return (eventEntity, ticketType, now);
+        }
+
         private async Task LockWalletAsync(Guid userId, CancellationToken cancellationToken)
         {
             await _db.Wallets
@@ -256,74 +325,51 @@ namespace EventTicketing.Infrastructure.Services
 
         public async Task<ReservationResponse> ReserveAsync(Guid userId, Guid eventId, CreateReservationRequest request, CancellationToken cancellationToken)
         {
-            var now = DateTime.UtcNow;
-
-            var eventEntity = await _db.Events.FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken);
-            if (eventEntity is null || eventEntity.Status != EventStatus.Published)
-            {
-                throw new NotFoundException("Event not found.");
-            }
-
-            var organizerSuspended = await _db.Users.AnyAsync(u => u.Id == eventEntity.OrganizerId && u.IsSuspended, cancellationToken);
-            if (organizerSuspended)
-            {
-                throw new NotFoundException("Event not found.");
-            }
-
-            var ticketType = await _db.TicketTypes.FirstOrDefaultAsync(t => t.Id == request.TicketTypeId && t.EventId == eventId, cancellationToken);
-            if (ticketType is null)
-            {
-                throw new NotFoundException("Ticket type not found.");
-            }
-
-            if (now < ticketType.SalesOpenAt)
-            {
-                throw new ConflictException("Ticket sales have not opened yet.");
-            }
-
-            if (now >= eventEntity.StartsAt)
-            {
-                throw new ConflictException("Ticket sales have closed.");
-            }
-
-            var alreadyReserved = await _db.Reservations.AnyAsync(r => r.UserId == userId && r.EventId == eventId, cancellationToken);
+            var alreadyReserved = await _db.Reservations
+                .AnyAsync(r => r.UserId == userId && r.EventId == eventId, cancellationToken)
+                .ConfigureAwait(false);
             if (alreadyReserved)
             {
                 throw new ConflictException("You already have a ticket for this event.");
             }
 
-            await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+            await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
             try
             {
-                var lockedTicketType = await _db.TicketTypes
-                    .FromSqlInterpolated($"SELECT * FROM \"TicketTypes\" WHERE \"Id\" = {ticketType.Id} FOR UPDATE")
-                    .FirstOrDefaultAsync(cancellationToken);
+                var saleContext = await LockAndValidateSaleContextAsync(
+                    eventId,
+                    request.TicketTypeId,
+                    lockTicketTypeForUpdate: true,
+                    cancellationToken).ConfigureAwait(false);
 
-                if (lockedTicketType is null)
+                var now = saleContext.Now;
+
+                alreadyReserved = await _db.Reservations
+                    .AnyAsync(r => r.UserId == userId && r.EventId == eventId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (alreadyReserved)
                 {
-                    throw new NotFoundException("Ticket type not found.");
+                    throw new ConflictException("You already have a ticket for this event.");
                 }
 
-                now = DateTime.UtcNow;
-
                 var taken = await _db.Reservations.CountAsync(r =>
-                    r.TicketTypeId == lockedTicketType.Id &&
+                    r.TicketTypeId == saleContext.TicketType.Id &&
                     (r.Status == ReservationStatus.Paid ||
-                     (r.Status == ReservationStatus.Held && r.ExpiresAt > now)), cancellationToken);
+                     (r.Status == ReservationStatus.Held && r.ExpiresAt > now)), cancellationToken).ConfigureAwait(false);
 
-                if (taken >= lockedTicketType.Quantity)
+                if (taken >= saleContext.TicketType.Quantity)
                 {
                     throw new ConflictException("Sold out.");
                 }
 
-                var price = lockedTicketType.GetCurrentPrice(now);
+                var price = saleContext.TicketType.GetCurrentPrice(now);
                 var reservation = new Reservation
                 {
                     Id = Guid.NewGuid(),
                     UserId = userId,
                     EventId = eventId,
-                    TicketTypeId = lockedTicketType.Id,
+                    TicketTypeId = saleContext.TicketType.Id,
                     PriceAtReservation = price,
                     Status = ReservationStatus.Held,
                     CreatedAt = now,
@@ -331,8 +377,8 @@ namespace EventTicketing.Infrastructure.Services
                 };
 
                 _db.Reservations.Add(reservation);
-                await _db.SaveChangesAsync(cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
+                await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
                 return new ReservationResponse
                 {
@@ -347,12 +393,12 @@ namespace EventTicketing.Infrastructure.Services
             }
             catch (DbUpdateException ex) when (ex.InnerException is PostgresException pg && pg.SqlState == "23505")
             {
-                await transaction.RollbackAsync(cancellationToken);
+                await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
                 throw new ConflictException("You already have a ticket for this event.");
             }
             catch
             {
-                await transaction.RollbackAsync(cancellationToken);
+                await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
                 throw;
             }
         }
@@ -403,6 +449,22 @@ namespace EventTicketing.Infrastructure.Services
                 throw new GoneException("Reservation has expired.");
             }
 
+            var saleContext = await LockAndValidateSaleContextAsync(
+                reservation.EventId,
+                reservation.TicketTypeId,
+                lockTicketTypeForUpdate: false,
+                cancellationToken).ConfigureAwait(false);
+
+            await LockWalletAsync(userId, cancellationToken).ConfigureAwait(false);
+            now = DateTime.UtcNow;
+
+            if (reservation.ExpiresAt <= now)
+            {
+                throw new GoneException("Reservation has expired.");
+            }
+
+            EnsureSaleWindowOpen(saleContext.Event, saleContext.TicketType, now);
+
             await DebitIfNeededAsync(userId, reservation.PriceAtReservation, cancellationToken).ConfigureAwait(false);
 
             Ticket ticket;
@@ -431,172 +493,159 @@ namespace EventTicketing.Infrastructure.Services
                 return ToPaymentResponse(replay.Value.Reservation, replay.Value.Ticket);
             }
 
-            await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-
-            var active = await _db.Reservations
-                .FromSqlInterpolated($"SELECT * FROM \"Reservations\" WHERE \"UserId\" = {userId} AND \"EventId\" = {eventId} AND \"Status\" IN ('Held', 'Paid') FOR UPDATE")
-                .FirstOrDefaultAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            now = DateTime.UtcNow;
-
-            if (active is not null)
+            while (true)
             {
-                if (active.Status == ReservationStatus.Paid)
-                {
-                    if (active.PaymentIdempotencyKey != idempotencyKey)
-                    {
-                        EnsureClearedIdempotencyKeyNotExpired(active, now);
-                        throw new ConflictException("You already have a ticket for this event.");
-                    }
+                await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
-                    EnsureIdempotencyKeyNotExpired(active, now);
+                var active = await _db.Reservations
+                    .FromSqlInterpolated($"SELECT * FROM \"Reservations\" WHERE \"UserId\" = {userId} AND \"EventId\" = {eventId} AND \"Status\" IN ('Held', 'Paid') FOR UPDATE")
+                    .FirstOrDefaultAsync(cancellationToken)
+                    .ConfigureAwait(false);
 
-                    var paidTicket = await _db.Tickets
-                        .AsNoTracking()
-                        .FirstAsync(t => t.ReservationId == active.Id, cancellationToken)
-                        .ConfigureAwait(false);
-
-                    return ToPaymentResponse(active, paidTicket);
-                }
-
-                if (active.ExpiresAt > now)
-                {
-                    if (active.TicketTypeId != request.TicketTypeId)
-                    {
-                        throw new ConflictException("Your held reservation is for a different ticket type.");
-                    }
-
-                    await DebitIfNeededAsync(userId, active.PriceAtReservation, cancellationToken).ConfigureAwait(false);
-
-                    Ticket heldTicket;
-                    try
-                    {
-                        heldTicket = await IssueTicketAsync(active, userId, idempotencyKey, now, transaction, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (DbUpdateException ex) when (IsUniqueViolation(ex, "IX_Reservations_UserId_PaymentIdempotencyKey"))
-                    {
-                        throw new ConflictException("This idempotency key has already been used.");
-                    }
-
-                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-                    return ToPaymentResponse(active, heldTicket);
-                }
-
-                active.Status = ReservationStatus.Expired;
-                await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
                 now = DateTime.UtcNow;
-            }
 
-            var cancelled = await _db.Reservations.AnyAsync(
-                r => r.UserId == userId && r.EventId == eventId && r.Status == ReservationStatus.Cancelled,
-                cancellationToken).ConfigureAwait(false);
-
-            if (cancelled)
-            {
-                throw new ConflictException("You already have a reservation for this event.");
-            }
-
-            var eventEntity = await _db.Events.FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken).ConfigureAwait(false);
-            if (eventEntity is null || eventEntity.Status != EventStatus.Published)
-            {
-                throw new NotFoundException("Event not found.");
-            }
-
-            var organizerSuspended = await _db.Users.AnyAsync(u => u.Id == eventEntity.OrganizerId && u.IsSuspended, cancellationToken).ConfigureAwait(false);
-            if (organizerSuspended)
-            {
-                throw new NotFoundException("Event not found.");
-            }
-
-            var ticketType = await _db.TicketTypes.FirstOrDefaultAsync(t => t.Id == request.TicketTypeId && t.EventId == eventId, cancellationToken).ConfigureAwait(false);
-            if (ticketType is null)
-            {
-                throw new NotFoundException("Ticket type not found.");
-            }
-
-            if (now < ticketType.SalesOpenAt)
-            {
-                throw new ConflictException("Ticket sales have not opened yet.");
-            }
-
-            if (now >= eventEntity.StartsAt)
-            {
-                throw new ConflictException("Ticket sales have closed.");
-            }
-
-            await LockWalletAsync(userId, cancellationToken).ConfigureAwait(false);
-            now = DateTime.UtcNow;
-
-            replay = await FindPaidByIdempotencyKeyAsync(userId, idempotencyKey, cancellationToken).ConfigureAwait(false);
-            if (replay is not null)
-            {
-                EnsureReplayMatches(replay.Value.Reservation, eventId, request.TicketTypeId);
-                EnsureIdempotencyKeyNotExpired(replay.Value.Reservation, now);
-                return ToPaymentResponse(replay.Value.Reservation, replay.Value.Ticket);
-            }
-
-            var price = ticketType.GetCurrentPrice(now);
-            await DebitIfNeededAsync(userId, price, cancellationToken).ConfigureAwait(false);
-
-            var lockedTicketType = await _db.TicketTypes
-                .FromSqlInterpolated($"SELECT * FROM \"TicketTypes\" WHERE \"Id\" = {ticketType.Id} FOR UPDATE")
-                .FirstOrDefaultAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            if (lockedTicketType is null)
-            {
-                throw new NotFoundException("Ticket type not found.");
-            }
-
-            now = DateTime.UtcNow;
-
-            var reservedCount = await _db.Reservations.CountAsync(r =>
-                r.TicketTypeId == lockedTicketType.Id &&
-                (r.Status == ReservationStatus.Paid ||
-                 (r.Status == ReservationStatus.Held && r.ExpiresAt > now)), cancellationToken).ConfigureAwait(false);
-
-            if (reservedCount >= lockedTicketType.Quantity)
-            {
-                throw new ConflictException("Sold out.");
-            }
-
-            var reservation = new Reservation
-            {
-                Id = Guid.NewGuid(),
-                UserId = userId,
-                EventId = eventId,
-                TicketTypeId = lockedTicketType.Id,
-                PriceAtReservation = price,
-                Status = ReservationStatus.Held,
-                CreatedAt = now,
-                ExpiresAt = now.AddMinutes(10)
-            };
-            _db.Reservations.Add(reservation);
-
-            Ticket ticket;
-            try
-            {
-                ticket = await IssueTicketAsync(reservation, userId, idempotencyKey, now, transaction, cancellationToken).ConfigureAwait(false);
-            }
-            catch (DbUpdateException ex) when (
-                IsUniqueViolation(ex, "IX_Reservations_UserId_PaymentIdempotencyKey") ||
-                IsUniqueViolation(ex, "IX_Reservations_UserId_EventId_Active"))
-            {
-                await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
-                var winner = await FindPaidByIdempotencyKeyAsync(userId, idempotencyKey, cancellationToken).ConfigureAwait(false);
-                if (winner is not null)
+                if (active is not null)
                 {
-                    EnsureReplayMatches(winner.Value.Reservation, eventId, request.TicketTypeId);
-                    EnsureIdempotencyKeyNotExpired(winner.Value.Reservation, now);
-                    return ToPaymentResponse(winner.Value.Reservation, winner.Value.Ticket);
+                    if (active.Status == ReservationStatus.Paid)
+                    {
+                        if (active.PaymentIdempotencyKey != idempotencyKey)
+                        {
+                            EnsureClearedIdempotencyKeyNotExpired(active, now);
+                            throw new ConflictException("You already have a ticket for this event.");
+                        }
+
+                        EnsureIdempotencyKeyNotExpired(active, now);
+
+                        var paidTicket = await _db.Tickets
+                            .AsNoTracking()
+                            .FirstAsync(t => t.ReservationId == active.Id, cancellationToken)
+                            .ConfigureAwait(false);
+
+                        return ToPaymentResponse(active, paidTicket);
+                    }
+
+                    if (active.ExpiresAt > now)
+                    {
+                        if (active.TicketTypeId != request.TicketTypeId)
+                        {
+                            throw new ConflictException("Your held reservation is for a different ticket type.");
+                        }
+
+                        var saleContext = await LockAndValidateSaleContextAsync(
+                            eventId,
+                            request.TicketTypeId,
+                            lockTicketTypeForUpdate: false,
+                            cancellationToken).ConfigureAwait(false);
+
+                        await LockWalletAsync(userId, cancellationToken).ConfigureAwait(false);
+                        now = DateTime.UtcNow;
+
+                        if (active.ExpiresAt <= now)
+                        {
+                            await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                            continue;
+                        }
+
+                        EnsureSaleWindowOpen(saleContext.Event, saleContext.TicketType, now);
+
+                        await DebitIfNeededAsync(userId, active.PriceAtReservation, cancellationToken).ConfigureAwait(false);
+
+                        Ticket heldTicket;
+                        try
+                        {
+                            heldTicket = await IssueTicketAsync(active, userId, idempotencyKey, now, transaction, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (DbUpdateException ex) when (IsUniqueViolation(ex, "IX_Reservations_UserId_PaymentIdempotencyKey"))
+                        {
+                            throw new ConflictException("This idempotency key has already been used.");
+                        }
+
+                        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                        return ToPaymentResponse(active, heldTicket);
+                    }
+
+                    active.Status = ReservationStatus.Expired;
+                    await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                throw new ConflictException("You already have a reservation for this event.");
-            }
+                var cancelled = await _db.Reservations.AnyAsync(
+                    r => r.UserId == userId && r.EventId == eventId && r.Status == ReservationStatus.Cancelled,
+                    cancellationToken).ConfigureAwait(false);
 
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-            return ToPaymentResponse(reservation, ticket);
+                if (cancelled)
+                {
+                    throw new ConflictException("You already have a reservation for this event.");
+                }
+
+                var directContext = await LockAndValidateSaleContextAsync(
+                    eventId,
+                    request.TicketTypeId,
+                    lockTicketTypeForUpdate: true,
+                    cancellationToken).ConfigureAwait(false);
+
+                await LockWalletAsync(userId, cancellationToken).ConfigureAwait(false);
+                now = DateTime.UtcNow;
+
+                EnsureSaleWindowOpen(directContext.Event, directContext.TicketType, now);
+
+                replay = await FindPaidByIdempotencyKeyAsync(userId, idempotencyKey, cancellationToken).ConfigureAwait(false);
+                if (replay is not null)
+                {
+                    EnsureReplayMatches(replay.Value.Reservation, eventId, request.TicketTypeId);
+                    EnsureIdempotencyKeyNotExpired(replay.Value.Reservation, now);
+                    return ToPaymentResponse(replay.Value.Reservation, replay.Value.Ticket);
+                }
+
+                var price = directContext.TicketType.GetCurrentPrice(now);
+                await DebitIfNeededAsync(userId, price, cancellationToken).ConfigureAwait(false);
+
+                var reservedCount = await _db.Reservations.CountAsync(r =>
+                    r.TicketTypeId == directContext.TicketType.Id &&
+                    (r.Status == ReservationStatus.Paid ||
+                     (r.Status == ReservationStatus.Held && r.ExpiresAt > now)), cancellationToken).ConfigureAwait(false);
+
+                if (reservedCount >= directContext.TicketType.Quantity)
+                {
+                    throw new ConflictException("Sold out.");
+                }
+
+                var reservation = new Reservation
+                {
+                    Id = Guid.NewGuid(),
+                    UserId = userId,
+                    EventId = eventId,
+                    TicketTypeId = directContext.TicketType.Id,
+                    PriceAtReservation = price,
+                    Status = ReservationStatus.Held,
+                    CreatedAt = now,
+                    ExpiresAt = now.AddMinutes(10)
+                };
+                _db.Reservations.Add(reservation);
+
+                Ticket ticket;
+                try
+                {
+                    ticket = await IssueTicketAsync(reservation, userId, idempotencyKey, now, transaction, cancellationToken).ConfigureAwait(false);
+                }
+                catch (DbUpdateException ex) when (
+                    IsUniqueViolation(ex, "IX_Reservations_UserId_PaymentIdempotencyKey") ||
+                    IsUniqueViolation(ex, "IX_Reservations_UserId_EventId_Active"))
+                {
+                    await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                    var winner = await FindPaidByIdempotencyKeyAsync(userId, idempotencyKey, cancellationToken).ConfigureAwait(false);
+                    if (winner is not null)
+                    {
+                        EnsureReplayMatches(winner.Value.Reservation, eventId, request.TicketTypeId);
+                        EnsureIdempotencyKeyNotExpired(winner.Value.Reservation, now);
+                        return ToPaymentResponse(winner.Value.Reservation, winner.Value.Ticket);
+                    }
+
+                    throw new ConflictException("You already have a reservation for this event.");
+                }
+
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                return ToPaymentResponse(reservation, ticket);
+            }
         }
 
         public async Task CancelAsync(Guid userId, Guid reservationId, CancellationToken cancellationToken)
