@@ -9,9 +9,9 @@ namespace EventTicketing.Application.Interfaces
     public interface IAdminEventService
     {
         Task<CursorPage<EventResponse>> GetQueueAsync(CursorQuery query, CancellationToken cancellationToken = default);
-        Task<EventResponse> ApproveAsync(Guid eventId, CancellationToken cancellationToken = default);
-        Task<EventResponse> RejectAsync(Guid eventId, RejectEventRequest request, CancellationToken cancellationToken = default);
-        Task<EventResponse> SuspendAsync(Guid eventId, CancellationToken cancellationToken = default);
-        Task<EventResponse> UnsuspendAsync(Guid eventId, CancellationToken cancellationToken = default);
+        Task<EventResponse> ApproveAsync(Guid actorUserId, Guid eventId, CancellationToken cancellationToken = default);
+        Task<EventResponse> RejectAsync(Guid actorUserId, Guid eventId, RejectEventRequest request, CancellationToken cancellationToken = default);
+        Task<EventResponse> SuspendAsync(Guid actorUserId, Guid eventId, CancellationToken cancellationToken = default);
+        Task<EventResponse> UnsuspendAsync(Guid actorUserId, Guid eventId, CancellationToken cancellationToken = default);
     }
 }

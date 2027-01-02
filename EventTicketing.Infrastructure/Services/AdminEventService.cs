@@ -3,6 +3,7 @@ using EventTicketing.Application.Common.Pagination;
 using EventTicketing.Application.DTOs;
 using EventTicketing.Application.Interfaces;
 using EventTicketing.Application.Mapping;
+using EventTicketing.Domain.Entities;
 using EventTicketing.Domain.Enums;
 using EventTicketing.Infrastructure.Persistence;
 using EventTicketing.Infrastructure.Storage;
@@ -223,55 +224,109 @@ namespace EventTicketing.Infrastructure.Services
             };
         }
 
-        public async Task<EventResponse> ApproveAsync(Guid eventId, CancellationToken cancellationToken = default)
+        private async Task<Event> LoadForTransitionAsync(Guid eventId, CancellationToken cancellationToken)
         {
-            var entity = await _db.Events.Include(e => e.TicketTypes).FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken);
-            if (entity is null) throw new NotFoundException("Event not found.");
+            var entity = await _db.Events
+                .FromSqlInterpolated($"SELECT * FROM \"Events\" WHERE \"Id\" = {eventId} FOR UPDATE")
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false)
+                ?? throw new NotFoundException("Event not found.");
+
+            await _db.Entry(entity)
+                .Collection(e => e.TicketTypes)
+                .LoadAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            return entity;
+        }
+
+        private void AddAudit(Guid actorUserId, Event entity, string action, string details)
+        {
+            _db.AdminAuditLogs.Add(new AdminAuditLog
+            {
+                ActorUserId = actorUserId,
+                TargetUserId = entity.OrganizerId,
+                Action = action,
+                Details = details
+            });
+        }
+
+        public async Task<EventResponse> ApproveAsync(Guid actorUserId, Guid eventId, CancellationToken cancellationToken = default)
+        {
+            await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            var entity = await LoadForTransitionAsync(eventId, cancellationToken).ConfigureAwait(false);
             if (entity.Status != EventStatus.PendingApproval) throw new ConflictException("Only pending approval events can be approved.");
             entity.Status = EventStatus.Approved;
-            await _db.SaveChangesAsync(cancellationToken);
+            AddAudit(
+                actorUserId,
+                entity,
+                "ApproveEvent",
+                $"Approved event \"{entity.Title}\" ({entity.Id}): PendingApproval -> Approved.");
+            await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             await InvalidateEventAsync(entity.Id, cancellationToken).ConfigureAwait(false);
             return await HydrateAsync(_mapper.ToResponse(entity), cancellationToken).ConfigureAwait(false);
         }
 
-        public async Task<EventResponse> RejectAsync(Guid eventId, RejectEventRequest request, CancellationToken cancellationToken = default)
+        public async Task<EventResponse> RejectAsync(Guid actorUserId, Guid eventId, RejectEventRequest request, CancellationToken cancellationToken = default)
         {
             if (request is null || string.IsNullOrWhiteSpace(request.Reason)) throw new RequestValidationException(new[] { "A reason is required." });
-            if (request.Reason.Trim().Length > 1000) throw new RequestValidationException(new[] { "Reason must be 1000 characters or less." });
-            var entity = await _db.Events.Include(e => e.TicketTypes).FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken);
-            if (entity is null) throw new NotFoundException("Event not found.");
+            var reason = request.Reason.Trim();
+            if (reason.Length > 1000) throw new RequestValidationException(new[] { "Reason must be 1000 characters or less." });
+
+            await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            var entity = await LoadForTransitionAsync(eventId, cancellationToken).ConfigureAwait(false);
             if (entity.Status != EventStatus.PendingApproval) throw new ConflictException("Only pending approval events can be rejected.");
             entity.Status = EventStatus.Draft;
-            entity.RejectionReason = request.Reason.Trim();
-            await _db.SaveChangesAsync(cancellationToken);
+            entity.RejectionReason = reason;
+            AddAudit(
+                actorUserId,
+                entity,
+                "RejectEvent",
+                $"Rejected event \"{entity.Title}\" ({entity.Id}): PendingApproval -> Draft. Reason: {reason}.");
+            await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             await InvalidateEventAsync(entity.Id, cancellationToken).ConfigureAwait(false);
             return await HydrateAsync(_mapper.ToResponse(entity), cancellationToken).ConfigureAwait(false);
         }
 
-        public async Task<EventResponse> SuspendAsync(Guid eventId, CancellationToken cancellationToken = default)
+        public async Task<EventResponse> SuspendAsync(Guid actorUserId, Guid eventId, CancellationToken cancellationToken = default)
         {
-            var entity = await _db.Events.Include(e => e.TicketTypes).FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken);
-            if (entity is null) throw new NotFoundException("Event not found.");
+            await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            var entity = await LoadForTransitionAsync(eventId, cancellationToken).ConfigureAwait(false);
             if (entity.Status != EventStatus.Approved && entity.Status != EventStatus.Published)
                 throw new ConflictException("Only approved or published events can be suspended.");
             if (entity.StartsAt <= DateTime.UtcNow)
                 throw new ConflictException("Past events cannot be suspended.");
+            var previousStatus = entity.Status;
             entity.Status = EventStatus.Suspended;
-            await _db.SaveChangesAsync(cancellationToken);
+            AddAudit(
+                actorUserId,
+                entity,
+                "SuspendEvent",
+                $"Suspended event \"{entity.Title}\" ({entity.Id}): {previousStatus} -> Suspended.");
+            await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             await InvalidateEventAsync(entity.Id, cancellationToken).ConfigureAwait(false);
             return await HydrateAsync(_mapper.ToResponse(entity), cancellationToken).ConfigureAwait(false);
         }
 
-        public async Task<EventResponse> UnsuspendAsync(Guid eventId, CancellationToken cancellationToken = default)
+        public async Task<EventResponse> UnsuspendAsync(Guid actorUserId, Guid eventId, CancellationToken cancellationToken = default)
         {
-            var entity = await _db.Events.Include(e => e.TicketTypes).FirstOrDefaultAsync(e => e.Id == eventId, cancellationToken);
-            if (entity is null) throw new NotFoundException("Event not found.");
+            await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            var entity = await LoadForTransitionAsync(eventId, cancellationToken).ConfigureAwait(false);
             if (entity.Status != EventStatus.Suspended)
                 throw new ConflictException("Only suspended events can be unsuspended.");
             if (entity.StartsAt <= DateTime.UtcNow)
                 throw new ConflictException("Past events cannot be unsuspended.");
             entity.Status = EventStatus.Approved;
-            await _db.SaveChangesAsync(cancellationToken);
+            AddAudit(
+                actorUserId,
+                entity,
+                "UnsuspendEvent",
+                $"Unsuspended event \"{entity.Title}\" ({entity.Id}): Suspended -> Approved.");
+            await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             await InvalidateEventAsync(entity.Id, cancellationToken).ConfigureAwait(false);
             return await HydrateAsync(_mapper.ToResponse(entity), cancellationToken).ConfigureAwait(false);
         }

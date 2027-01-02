@@ -47,6 +47,24 @@ namespace EventTicketing.Tests.Integration
                 .ToList();
         }
 
+        private static async Task<IReadOnlyList<AdminAuditLog>> GetAuditLogsAsync(Guid eventId)
+        {
+            await using var db = TestDatabase.CreateDbContext();
+            return await db.AdminAuditLogs
+                .AsNoTracking()
+                .Where(log => log.Details != null && log.Details.Contains(eventId.ToString()))
+                .OrderBy(log => log.CreatedAt)
+                .ToListAsync(TestContext.Current.CancellationToken);
+        }
+
+        private static async Task<AdminAuditLog> GetSingleAuditLogAsync(Guid eventId, string action)
+        {
+            var logs = (await GetAuditLogsAsync(eventId))
+                .Where(log => log.Action == action)
+                .ToList();
+            return Assert.Single(logs);
+        }
+
         private async Task<TestSession> RegisterOrganizerAsync(string organizationName)
         {
             return await AuthHelper.RegisterOrganizerAsync(
@@ -220,6 +238,13 @@ namespace EventTicketing.Tests.Integration
                 token: admin.AccessToken);
             Assert.Equal(HttpStatusCode.NotFound, missingApproveResponse.StatusCode);
 
+            var approveAudit = await GetSingleAuditLogAsync(eventEntity.Id, "ApproveEvent");
+            Assert.Equal(Guid.Parse(admin.UserId), approveAudit.ActorUserId);
+            Assert.Equal(Guid.Parse(organizer.UserId), approveAudit.TargetUserId);
+            Assert.Contains(eventEntity.Title, approveAudit.Details ?? string.Empty);
+            Assert.Contains("PendingApproval -> Approved", approveAudit.Details ?? string.Empty);
+            Assert.Single(await GetAuditLogsAsync(eventEntity.Id));
+
             var hiddenResponse = await AuthHelper.GetAsync(
                 _client,
                 $"/api/v1/events/{eventEntity.Id}");
@@ -273,6 +298,7 @@ namespace EventTicketing.Tests.Integration
             Assert.Contains(
                 GetDetails(longReasonError),
                 detail => detail == "Reason must be 1000 characters or less.");
+            Assert.Empty(await GetAuditLogsAsync(eventEntity.Id));
 
             var rejectResponse = await AuthHelper.SendJsonAsync(
                 _client,
@@ -335,6 +361,14 @@ namespace EventTicketing.Tests.Integration
                 new { reason = "Not found." },
                 admin.AccessToken);
             Assert.Equal(HttpStatusCode.NotFound, missingRejectResponse.StatusCode);
+
+            var rejectAudit = await GetSingleAuditLogAsync(eventEntity.Id, "RejectEvent");
+            Assert.Equal(Guid.Parse(admin.UserId), rejectAudit.ActorUserId);
+            Assert.Equal(Guid.Parse(organizer.UserId), rejectAudit.TargetUserId);
+            Assert.Contains(eventEntity.Title, rejectAudit.Details ?? string.Empty);
+            Assert.Contains("PendingApproval -> Draft", rejectAudit.Details ?? string.Empty);
+            Assert.Contains("Needs a better cover.", rejectAudit.Details ?? string.Empty);
+            Assert.Single(await GetAuditLogsAsync(eventEntity.Id));
         }
 
         [Fact]
@@ -442,6 +476,16 @@ namespace EventTicketing.Tests.Integration
                 $"/api/v1/admin/events/{Guid.NewGuid()}/unsuspend",
                 token: admin.AccessToken);
             Assert.Equal(HttpStatusCode.NotFound, missingUnsuspendResponse.StatusCode);
+
+            var suspendAudit = await GetSingleAuditLogAsync(eventEntity.Id, "SuspendEvent");
+            Assert.Equal(Guid.Parse(admin.UserId), suspendAudit.ActorUserId);
+            Assert.Equal(Guid.Parse(organizer.UserId), suspendAudit.TargetUserId);
+            Assert.Contains("Published -> Suspended", suspendAudit.Details ?? string.Empty);
+
+            var unsuspendAudit = await GetSingleAuditLogAsync(eventEntity.Id, "UnsuspendEvent");
+            Assert.Equal(Guid.Parse(admin.UserId), unsuspendAudit.ActorUserId);
+            Assert.Contains("Suspended -> Approved", unsuspendAudit.Details ?? string.Empty);
+            Assert.Equal(2, (await GetAuditLogsAsync(eventEntity.Id)).Count);
         }
 
         [Fact]
@@ -481,6 +525,73 @@ namespace EventTicketing.Tests.Integration
                 .ToListAsync(TestContext.Current.CancellationToken);
             Assert.Equal(EventStatus.Published, statuses.Single(e => e.Id == pastPublished.Id).Status);
             Assert.Equal(EventStatus.Suspended, statuses.Single(e => e.Id == pastSuspended.Id).Status);
+            Assert.Empty(await GetAuditLogsAsync(pastPublished.Id));
+            Assert.Empty(await GetAuditLogsAsync(pastSuspended.Id));
+        }
+
+        [Fact]
+        public async Task ApprovedToSuspendedToApprovedToPublished_OptionBTransitionsAndAudits()
+        {
+            var admin = await AuthHelper.CreateAdminAsync(_client);
+            var organizer = await RegisterOrganizerAsync($"Admin Lifecycle {TestRun.Id}");
+            var eventEntity = await CreateEventAsync(
+                organizer,
+                TestRun.NewTitle("admin-lifecycle"),
+                EventStatus.Approved);
+
+            var suspendResponse = await AuthHelper.SendJsonAsync(
+                _client,
+                HttpMethod.Post,
+                $"/api/v1/admin/events/{eventEntity.Id}/suspend",
+                token: admin.AccessToken);
+            Assert.Equal(HttpStatusCode.OK, suspendResponse.StatusCode);
+            var suspended = await suspendResponse.Content.ReadFromJsonAsync<EventResponse>(
+                TestContext.Current.CancellationToken);
+            Assert.Equal("Suspended", suspended!.Status);
+
+            var hiddenResponse = await AuthHelper.GetAsync(
+                _client,
+                $"/api/v1/events/{eventEntity.Id}");
+            Assert.Equal(HttpStatusCode.NotFound, hiddenResponse.StatusCode);
+
+            var unsuspendResponse = await AuthHelper.SendJsonAsync(
+                _client,
+                HttpMethod.Post,
+                $"/api/v1/admin/events/{eventEntity.Id}/unsuspend",
+                token: admin.AccessToken);
+            Assert.Equal(HttpStatusCode.OK, unsuspendResponse.StatusCode);
+            var unsuspended = await unsuspendResponse.Content.ReadFromJsonAsync<EventResponse>(
+                TestContext.Current.CancellationToken);
+            Assert.Equal("Approved", unsuspended!.Status);
+
+            var stillHiddenResponse = await AuthHelper.GetAsync(
+                _client,
+                $"/api/v1/events/{eventEntity.Id}");
+            Assert.Equal(HttpStatusCode.NotFound, stillHiddenResponse.StatusCode);
+
+            var publishResponse = await AuthHelper.SendJsonAsync(
+                _client,
+                HttpMethod.Post,
+                $"/api/v1/organizer/events/{eventEntity.Id}/publish",
+                token: organizer.AccessToken);
+            Assert.Equal(HttpStatusCode.OK, publishResponse.StatusCode);
+            var published = await publishResponse.Content.ReadFromJsonAsync<EventResponse>(
+                TestContext.Current.CancellationToken);
+            Assert.Equal("Published", published!.Status);
+
+            var publicResponse = await AuthHelper.GetAsync(
+                _client,
+                $"/api/v1/events/{eventEntity.Id}");
+            Assert.Equal(HttpStatusCode.OK, publicResponse.StatusCode);
+
+            var suspendAudit = await GetSingleAuditLogAsync(eventEntity.Id, "SuspendEvent");
+            Assert.Equal(Guid.Parse(admin.UserId), suspendAudit.ActorUserId);
+            Assert.Equal(Guid.Parse(organizer.UserId), suspendAudit.TargetUserId);
+            Assert.Contains("Approved -> Suspended", suspendAudit.Details ?? string.Empty);
+
+            var unsuspendAudit = await GetSingleAuditLogAsync(eventEntity.Id, "UnsuspendEvent");
+            Assert.Contains("Suspended -> Approved", unsuspendAudit.Details ?? string.Empty);
+            Assert.Equal(2, (await GetAuditLogsAsync(eventEntity.Id)).Count);
         }
 
         [Fact]

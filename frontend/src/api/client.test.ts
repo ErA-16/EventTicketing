@@ -173,9 +173,10 @@ describe('apiRequest', () => {
       refreshToken: 'rotated-refresh-token',
     });
     const persisted = JSON.parse(
-      localStorage.getItem('eventticketing.session.v1') ?? '{}',
+      sessionStorage.getItem('eventticketing.session.v1') ?? '{}',
     ) as Record<string, unknown>;
     expect(persisted.refreshToken).toBe('rotated-refresh-token');
+    expect(localStorage.getItem('eventticketing.session.v1')).toBeNull();
   });
 
   it('uses each rotated refresh token on the next refresh', async () => {
@@ -299,7 +300,7 @@ describe('apiRequest', () => {
 
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(getSession()).toBeNull();
-    expect(localStorage.getItem('eventticketing.session.v1')).toBeNull();
+    expect(sessionStorage.getItem('eventticketing.session.v1')).toBeNull();
     expect(authEvents).toEqual(['expired']);
   });
 
@@ -324,6 +325,48 @@ describe('apiRequest', () => {
       code: 'refresh_failed',
     });
     expect(getSession()).toBeNull();
+  });
+});
+
+describe('session persistence', () => {
+  beforeEach(() => {
+    clearSession();
+    sessionStorage.clear();
+    localStorage.clear();
+  });
+
+  it('stores the session in sessionStorage rather than localStorage', () => {
+    setSessionFromAuth({
+      token: 'access-token',
+      refreshToken: 'refresh-token',
+      expiresIn: 300,
+    });
+
+    const persisted = JSON.parse(
+      sessionStorage.getItem('eventticketing.session.v1') ?? '{}',
+    ) as Record<string, unknown>;
+    expect(persisted.accessToken).toBe('access-token');
+    expect(persisted.refreshToken).toBe('refresh-token');
+    expect(localStorage.getItem('eventticketing.session.v1')).toBeNull();
+
+    clearSession();
+    expect(sessionStorage.getItem('eventticketing.session.v1')).toBeNull();
+  });
+
+  it('ignores a legacy session left in localStorage', async () => {
+    localStorage.setItem(
+      'eventticketing.session.v1',
+      JSON.stringify({
+        accessToken: 'old-access',
+        refreshToken: 'old-refresh',
+        expiresAt: Date.now() + 300_000,
+      }),
+    );
+
+    vi.resetModules();
+    const freshClient = await import('./client');
+
+    expect(freshClient.getSession()).toBeNull();
   });
 });
 

@@ -64,10 +64,10 @@ Check-in is a single conditional update (`WHERE CheckedInAt IS NULL`). Ten simul
 ### 🔑 Sessions that fail safely
 Short-lived access tokens (15 min) plus rotating refresh tokens with an 8-hour idle limit and a 7-day absolute cap. Each refresh token works once: using it returns a new access token and a new refresh token and immediately revokes the old one (no grace window). Replaying a revoked refresh token revokes the whole session family. Suspending an organiser blocks their existing access tokens and refuses token refresh.
 
-- **Two copies of the refresh token, two jobs:** the browser keeps the raw token in `localStorage` (`eventticketing.session.v1`) so it can present it again. Postgres stores only its SHA-256 hash in `RefreshTokens`, so a database leak does not hand out usable tokens.
+- **Two copies of the refresh token, two jobs:** the browser keeps the raw token in per-tab `sessionStorage` (`eventticketing.session.v1`) so it can present it again on refresh in that tab. Postgres stores only its SHA-256 hash in `RefreshTokens`, so a database leak does not hand out usable tokens.
 - **How tokens are sent:** access tokens go in the `Authorization: Bearer <token>` header. Refresh and logout send the refresh token in the JSON body of `POST /api/v1/auth/refresh` and `POST /api/v1/auth/logout`.
-- **Frontend contract:** refresh returns `{ token, refreshToken, expiresIn }`. The frontend stores the new `refreshToken` in `localStorage` and memory, shares one in-flight refresh across concurrent requests in the tab, and clears the session (treating it as expired) if refresh fails or returns a malformed body.
-- **Known trade-offs:** `localStorage` is readable by JavaScript, so XSS could steal tokens. Two tabs refreshing at the exact same moment are not coordinated, so the second tab counts as token reuse and signs the family out. Moving the refresh token to an `HttpOnly` cookie and adding active-session/device metadata are separate future hardening steps.
+- **Frontend contract:** refresh returns `{ token, refreshToken, expiresIn }`. The frontend stores the new `refreshToken` in `sessionStorage` and memory (isolated per tab), shares one in-flight refresh across concurrent requests in the tab, and clears the session (treating it as expired) if refresh fails or returns a malformed body.
+- **Known trade-offs:** `sessionStorage` is readable by JavaScript, so XSS could steal tokens. Each tab has its own session, so different users can stay logged in simultaneously in separate tabs of one browser, and closing a tab ends that tab's login. Two tabs logged in as the **same** user and refreshing at the exact same moment are not coordinated, so the second counts as token reuse and signs that family out. Moving the refresh token to an `HttpOnly` cookie (browser-wide, so it trades away per-tab multi-account support) and adding active-session/device metadata are separate future hardening steps.
 
 ### 🚫 Suspension without rewriting data
 Suspending an organiser sets one flag. Public queries hide their events. Nothing is looped and rewritten, and unsuspending is instant. Public list and detail also only show events with a future `StartsAt` (past events are hidden history, so their old `/events/{id}` link returns `404`). Admin and organiser screens only link to "Public page" / "View live" while an event is published **and** still in the future.
@@ -190,8 +190,8 @@ In Production, `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownIPNetwo
 
 | Check | How to run | What it covers |
 | --- | --- | --- |
-| Backend | Build `EventTicketing.slnx`, then run `EventTicketing.Tests/bin/Debug/net10.0/EventTicketing.Tests.exe` (xUnit v3 executable; run sequentially against one DB) | Integration, concurrency, startup and unit tests against real PostgreSQL: auth, workflows, stock races, wallet races, attendee-only funding, main-admin commission settings and ticket money splits |
-| Frontend | `npm test`, `npm run lint`, `npm run build` (in `frontend/`) | 59 Vitest tests (including JWT role precedence, wallet role states/labels, main-admin settings form, main-admin demotion guard, and past-event public-page link rules), oxlint and `tsc -b` + Vite build |
+| Backend | Build `EventTicketing.slnx`, then run `EventTicketing.Tests/bin/Debug/net10.0/EventTicketing.Tests.exe` (xUnit v3 executable; run sequentially against one DB) | Integration, concurrency, startup and unit tests against real PostgreSQL: auth, event lifecycle transitions and admin action audits, workflows, stock races, wallet races, attendee-only funding, main-admin commission settings and ticket money splits |
+| Frontend | `npm test`, `npm run lint`, `npm run build` (in `frontend/`) | 61 Vitest tests (including JWT role precedence, wallet role states/labels, main-admin settings form, main-admin demotion guard, past-event public-page link rules, and per-tab `sessionStorage` auth isolation), oxlint and `tsc -b` + Vite build |
 | Concurrency tests | [`ConcurrencyIntegrationTests.cs`](EventTicketing.Tests/Concurrency/ConcurrencyIntegrationTests.cs) | The last ticket under concurrent buyers is sold exactly once; the same idempotency key under concurrent buyers replays one ticket; two events on one wallet charge at most once |
 
 **Load (k6) results:**
@@ -206,7 +206,7 @@ In Production, `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownIPNetwo
 
 - Wallet funding is still a **demo feature** (no real payment provider yet, and the `/wallet/fund` endpoint is not yet gated behind the demo-mode flag — do that before enabling real Dodo payments). Attendee-only funding, organizer net credits and main-admin commission are enforced now.
 - Platform commission currently accumulates in the **main admin's personal wallet** (there is no separate platform treasury account yet). Withdrawals, manual transfers and refunds are not available; Dodo (sandbox first, webhook-verified and idempotent) will handle real money capture, top-ups and refunds later while the ledger stays in Postgres and no bank details are stored.
-- Refresh tokens are stored in `localStorage`, and simultaneous refreshes in two different tabs are not coordinated (HttpOnly cookie storage is planned hardening).
+- Refresh tokens are stored in per-tab `sessionStorage`, so different users can use different tabs of one browser; simultaneous refreshes in two tabs logged in as the **same** user are still not coordinated (HttpOnly cookie storage is planned hardening, but would be browser-wide).
 - No password reset or email delivery yet (Clerk planned later).
 - Demo/seed data is guarded by explicit env flags: one-time admin bootstrap (`AdminBootstrap` audit marker), no silent role promotion, and a rolling demo calendar that keeps at least 3 future published events without mutating existing ones.
 
@@ -217,7 +217,7 @@ In Production, `ForwardedHeaders:KnownProxies` or `ForwardedHeaders:KnownIPNetwo
 - [x] Safe admin bootstrap + admin role management (no silent seeding)
 - [x] Wallet rules hardening (attendee-only funding, organizer net ticket-sale credits, main-admin commission split + settings UI)
 - [x] Refresh-token rotation contract fix (API + frontend, strict one-time use)
-- [ ] HttpOnly cookie refresh-token storage and cross-tab refresh coordination
+- [ ] HttpOnly cookie refresh-token storage (weigh against per-tab multi-account behavior) and active-session/device metadata
 - [ ] Real payment provider (Dodo)
 - [ ] Password reset and email/auth (Clerk)
 - [ ] Refunds

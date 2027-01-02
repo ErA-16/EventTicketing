@@ -476,7 +476,6 @@ namespace EventTicketing.Infrastructure.Services
 
             entity.RejectionReason = null;
             entity.Status = EventStatus.PendingApproval;
-            entity.RejectionReason = null;
             await _db.SaveChangesAsync(cancellationToken);
             await InvalidateEventAsync(entity.Id, cancellationToken).ConfigureAwait(false);
 

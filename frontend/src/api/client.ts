@@ -39,7 +39,7 @@ let refreshPromise: Promise<string> | null = null;
 
 function readStoredSession(): StoredSession | null {
   try {
-    const raw = localStorage.getItem(SESSION_KEY);
+    const raw = sessionStorage.getItem(SESSION_KEY);
     if (!raw) {
       return null;
     }
@@ -66,9 +66,9 @@ function readStoredSession(): StoredSession | null {
 function persistSession(next: StoredSession | null): void {
   try {
     if (next) {
-      localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(next));
     } else {
-      localStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(SESSION_KEY);
     }
   } catch {
     // Storage can be disabled; the in-memory session still works for this tab.
